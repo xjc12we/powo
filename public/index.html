@@ -186,18 +186,26 @@
                radial-gradient(90% 120% at 90% 120%,rgba(91,140,255,.35),transparent 60%);
     opacity:.85;mix-blend-mode:screen;
   }
+  .dock button{border-radius:18px}
   .dock button.active::before{
-    content:"";position:absolute;inset:2px;border-radius:13px;z-index:-1;
-    background:linear-gradient(150deg,rgba(255,255,255,.28),rgba(91,140,255,.35),rgba(34,211,238,.22));
-    filter:blur(6px);animation:liquid 6s ease-in-out infinite;
+    content:"";position:absolute;inset:3px;border-radius:20px;z-index:-1;
+    background:
+      radial-gradient(60% 80% at 30% 20%,rgba(255,255,255,.55),transparent 60%),
+      linear-gradient(150deg,rgba(160,210,255,.35),rgba(91,140,255,.3),rgba(34,211,238,.22));
+    filter:blur(3px);
+    animation:liquid 4.5s ease-in-out infinite;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.7),inset 0 -6px 12px -6px rgba(90,160,255,.6);
   }
+  .dock button.active .ico{animation:dropPop .45s cubic-bezier(.2,1.6,.35,1)}
+  @keyframes dropPop{0%{transform:scale(.8)}60%{transform:scale(1.18)}100%{transform:scale(1.08) translateY(-2px)}}
   .dock button.active::after{
     content:"";position:absolute;left:20%;right:20%;bottom:3px;height:2px;border-radius:2px;
     background:linear-gradient(90deg,transparent,var(--acc2),transparent);opacity:.9;
   }
   @keyframes liquid{
-    0%,100%{transform:scale(1) translateY(0);border-radius:14px}
-    50%{transform:scale(1.06) translateY(-1px);border-radius:18px}
+    0%,100%{transform:scale(1) translateY(0);border-radius:20px 22px 20px 22px}
+    35%{transform:scale(1.05,.97) translateY(0);border-radius:24px 18px 24px 18px}
+    70%{transform:scale(.99,1.03) translateY(-1px);border-radius:18px 24px 18px 24px}
   }
   #pageHost .panel[style*="row"] .mini{border-radius:999px}
   @media (prefers-reduced-motion: reduce){
@@ -333,11 +341,16 @@
 
   .dock{
     position:fixed;left:50%;transform:translateX(-50%);bottom:16px;
-    background:linear-gradient(155deg,rgba(255,255,255,.16),rgba(255,255,255,.045) 45%,rgba(255,255,255,.1));
-    backdrop-filter:blur(34px) saturate(200%);
-    -webkit-backdrop-filter:blur(34px) saturate(200%);
-    border:1px solid rgba(255,255,255,.22);
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -12px 24px -18px rgba(255,255,255,.4),0 24px 50px -22px rgba(0,0,0,.85);
+    background:linear-gradient(160deg,rgba(255,255,255,.07),rgba(255,255,255,.015) 42%,rgba(160,200,255,.06));
+    backdrop-filter:blur(40px) saturate(220%) brightness(1.12);
+    -webkit-backdrop-filter:blur(40px) saturate(220%) brightness(1.12);
+    border:1px solid rgba(255,255,255,.16);
+    border-radius:30px;
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,.6),
+      inset 0 -14px 26px -20px rgba(120,180,255,.45),
+      inset 6px 0 18px -14px rgba(255,255,255,.5),
+      0 26px 50px -26px rgba(0,0,0,.9);
     width:min(488px,calc(100% - 32px));display:flex;gap:4px;padding:8px;
     border-radius:22px;z-index:40;
   }
@@ -1271,7 +1284,16 @@
         </div>
       `);
       const fb = $('addFriendBtn');
-      if (fb) {
+      try {
+        const fl = await api('/api/friends');
+        if (fl.friends.some(f => f.id === id)) {
+          fb.disabled = true;
+          fb.textContent = '已是好友';
+          fb.style.opacity = '.55';
+          fb.style.cursor = 'default';
+        }
+      } catch (e) {}
+      if (fb && !fb.disabled) {
         fb.addEventListener('click', async () => {
           fb.disabled = true;
           fb.textContent = '发送中…';
@@ -1343,8 +1365,9 @@
           const mine = m.from === state.me.id;
           box.insertAdjacentHTML('beforeend', `
             <div style="padding:8px 4px;border-bottom:1px solid rgba(255,255,255,.06)">
-              <div style="font-size:11.5px;color:var(--muted);margin-bottom:3px">
-                ${mine ? '我' : esc(m.name)} · ${fmtTime(m.time)}
+              <div style="font-size:11.5px;color:var(--muted);margin-bottom:3px;display:flex;gap:8px;align-items:center">
+                <span>${mine ? '我' : esc(m.name)} · ${fmtTime(m.time)}</span>
+                ${state.me.isAdmin ? `<button class="mini red" data-delmsg="${esc(m.id)}" style="padding:2px 8px;font-size:10.5px">删除</button>` : ''}
               </div>
               <div style="font-size:13.5px;line-height:1.55;word-break:break-word">${esc(m.text)}</div>
             </div>`);
@@ -1363,6 +1386,16 @@
     };
     $('chatSend').addEventListener('click', send);
     $('chatInput').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+    $('msgList').addEventListener('click', async (ev) => {
+      const b = ev.target.closest('[data-delmsg]');
+      if (!b) return;
+      if (!confirm('确定删除这条公屏消息？')) return;
+      try {
+        await api('/api/chat/global/' + b.dataset.delmsg, { method: 'DELETE' });
+        toast('已删除', 'ok');
+        chatAfter = 0; await load();
+      } catch (e) { toast(e.message, 'bad'); }
+    });
     load();
     chatTimer = setInterval(load, 4000);
   }
