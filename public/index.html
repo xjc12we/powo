@@ -461,6 +461,7 @@
       <button data-page="home" class="active"><span class="ico">🏠</span>主页</button>
       <button data-page="news"><span class="ico">📢</span>公告</button>
       <button data-page="profile"><span class="ico">👤</span>个人信息</button>
+      <button data-page="search"><span class="ico">🔍</span>找玩家</button>
       <button data-page="admin" id="adminTab" class="hidden"><span class="ico">🛡️</span>管理</button>
     </nav>
   </section>
@@ -478,6 +479,7 @@
     me: null,
     page: 'home',
     announcements: [],
+    searchResults: [],
     adminUsers: []
   };
 
@@ -775,6 +777,7 @@
     if (page === 'home') renderHome();
     else if (page === 'news') renderNews();
     else if (page === 'profile') renderProfile();
+    else if (page === 'search') renderSearch();
     else if (page === 'admin') renderAdmin();
   }
 
@@ -1057,6 +1060,92 @@
         } catch (err) { toast(err.message, 'bad'); }
       });
     });
+  }
+
+
+  /* ---------- 搜索玩家 ---------- */
+  function renderSearch() {
+    $('pageHost').innerHTML = `
+      <div class="page-title">找玩家</div>
+      <div class="glass panel">
+        <div class="panel-title">按昵称、账号或 ID 搜索</div>
+        <div class="row-input">
+          <input id="searchInput" maxlength="32" placeholder="输入昵称 / 账号 / ID">
+          <button class="btn sm" id="searchBtn">搜索</button>
+        </div>
+        <div class="hint">隐藏资料的玩家不会出现在结果里</div>
+      </div>
+      <div class="list" id="searchResults"></div>
+    `;
+    const run = async () => {
+      const q = $('searchInput').value.trim();
+      const box = $('searchResults');
+      if (!q) { box.innerHTML = ''; return; }
+      box.innerHTML = '<div class="empty">搜索中…</div>';
+      try {
+        const data = await api('/api/users/search?q=' + encodeURIComponent(q));
+        state.searchResults = data.list;
+        paintSearchResults();
+      } catch (err) {
+        toast(err.message, 'bad');
+        box.innerHTML = '';
+      }
+    };
+    $('searchBtn').addEventListener('click', run);
+    $('searchInput').addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
+    $('searchInput').focus({ preventScroll: true });
+  }
+
+  function paintSearchResults() {
+    const list = state.searchResults || [];
+    const box = $('searchResults');
+    if (!list.length) { box.innerHTML = '<div class="empty">没有找到玩家</div>'; return; }
+    box.innerHTML = list.map(u => `
+      <div class="glass user-item" data-open="${esc(u.id)}" style="cursor:pointer">
+        <div class="user-left">
+          <div class="user-avatar">${esc(u.avatar)}</div>
+          <div style="min-width:0">
+            <div class="user-name">${u.isAdmin ? '<span class="gold-text">' + esc(u.nickname) + '</span>' : esc(u.nickname)}${tagsHtml(u.tags, u.isAdmin)}</div>
+            <div class="user-acc">ID ${String(u.id).slice(0, 8)}… · K/D ${u.kd}</div>
+          </div>
+        </div>
+        <button class="mini">查看</button>
+      </div>
+    `).join('');
+    box.querySelectorAll('[data-open]').forEach(el => {
+      el.addEventListener('click', () => openUserCard(el.dataset.open));
+    });
+  }
+
+  async function openUserCard(id) {
+    try {
+      const data = await api('/api/users/' + id);
+      const u = data.user;
+      if (u.hidden) { toast('该玩家已隐藏资料', 'bad'); return; }
+      const s = u.stats || { kills: 0, deaths: 0, playtime: 0 };
+      openModal(`
+        <h3>玩家资料</h3>
+        <p class="modal-sub">公开信息</p>
+        <div class="modal-body">
+          <div class="glass panel" style="padding:16px">
+            <div class="profile-head">
+              <div class="avatar-lg" style="cursor:default">${esc(u.avatar)}</div>
+              <div>
+                <div class="profile-name">${u.isAdmin ? '<span class="gold-text">' + esc(u.nickname) + '</span>' : esc(u.nickname)}</div>
+                <div class="tags">${tagsHtml(u.tags, u.isAdmin)}</div>
+              </div>
+            </div>
+          </div>
+          <div class="glass panel" style="padding:16px">
+            <div class="row"><span>K / D</span><span style="font-weight:800">${u.kd}</span></div>
+            <div class="row"><span>击杀</span><span>${s.kills}</span></div>
+            <div class="row"><span>被击杀</span><span>${s.deaths}</span></div>
+            <div class="row"><span>游玩时长</span><span>${fmtPlaytime(s.playtime)}</span></div>
+          </div>
+        </div>
+        <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
+      `);
+    } catch (err) { toast(err.message, 'bad'); }
   }
 
   /* ---------- 管理员后台 ---------- */
