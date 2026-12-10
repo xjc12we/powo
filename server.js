@@ -555,6 +555,15 @@ app.post('/api/chat/global', auth, (req, res) => {
   res.json({ ok: true, message: m });
 });
 
+app.delete('/api/chat/global/:id', auth, adminOnly, (req, res) => {
+  const id = req.params.id;
+  const before = db.messages.length;
+  db.messages = db.messages.filter(m => !(m.id === id && !m.to));
+  if (db.messages.length === before) return res.status(404).json({ error: '消息不存在' });
+  saveDB();
+  res.json({ ok: true });
+});
+
 app.get('/api/chat/dm/:id', auth, (req, res) => {
   const me = req.user, myId = me.id, other = req.params.id;
   if (!(me.friends || []).includes(other) && myId !== other) {
