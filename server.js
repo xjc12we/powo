@@ -556,14 +556,14 @@ app.post('/api/chat/global', auth, (req, res) => {
 });
 
 app.get('/api/chat/dm/:id', auth, (req, res) => {
-  const me = req.user.id, other = req.params.id;
-  if (!(me.friends || []).includes(other) && me !== other) {
+  const me = req.user, myId = me.id, other = req.params.id;
+  if (!(me.friends || []).includes(other) && myId !== other) {
     return res.status(403).json({ error: '只能和好友私聊' });
   }
   const after = Number(req.query.after) || 0;
   const list = db.messages.filter(m => {
     if (!m.to) return false;
-    const pair = (m.from === me && m.to === other) || (m.from === other && m.to === me);
+    const pair = (m.from === myId && m.to === other) || (m.from === other && m.to === myId);
     return pair && m.time > after;
   }).slice(-100);
   res.json({ list });
