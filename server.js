@@ -447,6 +447,22 @@ app.delete('/api/announcements/:id', auth, adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
+/* 搜索玩家 */
+app.get('/api/users/search', auth, (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
+  if (!q) return res.json({ list: [] });
+  if (q.length > 32) return res.status(400).json({ error: '搜索内容过长' });
+
+  const list = db.users.filter(u => {
+    if (u.hidden && !u.isAdmin && u.id !== req.user.id) return false;
+    const nick = String(u.nickname || '').toLowerCase();
+    const acc = String(u.account || '').toLowerCase();
+    return nick.includes(q) || acc.includes(q) || String(u.id).includes(q);
+  }).slice(0, 20).map(publicView);
+
+  res.json({ list });
+});
+
 /* 查看玩家资料 */
 app.get('/api/users/:id', auth, (req, res) => {
   const target = db.users.find(u => u.id === req.params.id);
