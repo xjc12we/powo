@@ -682,7 +682,7 @@
 
   regSendBtn.addEventListener('click', async () => {
     const email = $('regEmail').value.trim();
-    if (!/^[1-9]\d{4,10}@qq\.com$/i.test(email)) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{3,17}@qq\.com$/i.test(email)) {
       return toast('请先填写正确的 QQ 邮箱', 'bad');
     }
     try {
@@ -713,7 +713,7 @@
       password2: $('regPassword2').value
     };
 
-    if (!body.email || !/^[1-9]\d{4,10}@qq\.com$/i.test(body.email)) return toast('请输入正确的 QQ 邮箱', 'bad');
+    if (!body.email || !/^[A-Za-z0-9][A-Za-z0-9._-]{3,17}@qq\.com$/i.test(body.email)) return toast('请输入正确的 QQ 邮箱', 'bad');
     if (!/^[A-Za-z0-9]{4,16}$/.test(body.account)) return toast('账号只能由英文和数字组成，4-16 位', 'bad');
     if (!body.nickname) return toast('请填写显示名称', 'bad');
     if (!body.code) return toast('请输入邮箱验证码', 'bad');
