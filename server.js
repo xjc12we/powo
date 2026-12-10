@@ -450,6 +450,34 @@ app.delete('/api/announcements/:id', auth, adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
+/* 全服排行榜 */
+app.get('/api/leaderboard', auth, (req, res) => {
+  const sort = String(req.query.sort || 'kd');
+  const limit = Math.min(Number(req.query.limit) || 50, 100);
+  const rows = db.users
+    .filter(u => !u.banned && !u.hidden)
+    .map(u => {
+      const stats = normalizeStats(u.stats);
+      return { user: publicView(u), stats, kd: kdOf(stats) };
+    });
+  const key = {
+    kd: r => r.kd,
+    kills: r => r.stats.kills,
+    deaths: r => r.stats.deaths,
+    playtime: r => r.stats.playtime
+  }[sort] || (r => r.kd);
+  rows.sort((a, b) => key(b) - key(a));
+  const list = rows.slice(0, limit).map((r, i) => ({
+    rank: i + 1,
+    user: r.user,
+    kd: r.kd,
+    kills: r.stats.kills,
+    deaths: r.stats.deaths,
+    playtime: r.stats.playtime
+  }));
+  res.json({ list, sort });
+});
+
 /* 搜索玩家 */
 app.get('/api/users/search', auth, (req, res) => {
   const q = String(req.query.q || '').trim().toLowerCase();
