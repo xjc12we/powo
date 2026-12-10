@@ -1,0 +1,495 @@
+/* ==========================================================
+ *  Nova Online —— 后端服务 server.js
+ *  启动：npm install && npm start
+ * ========================================================== */
+'use strict';
+
+const express = require('express');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data.json');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const OTP_URL = (process.env.OTP_URL || 'http://127.0.0.1:10000').replace(/\/$/, '');
+
+const ADMIN_EMAIL = '3546710072@qq.com';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '12121212We.';
+
+app.use(express.json({ limit: '4mb' }));
+app.use(express.static(PUBLIC_DIR));
+
+/* ===== 简单内存限流：同一 IP 每分钟最多 20 次敏感请求 ===== */
+const RATE_WINDOW = 60 * 1000;
+const RATE_LIMIT = 20;
+const rateHits = new Map();
+function rateLimit(req, res, next) {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const rec = rateHits.get(ip) || { start: now, count: 0 };
+  if (now - rec.start > RATE_WINDOW) { rec.start = now; rec.count = 0; }
+  rec.count += 1;
+  rateHits.set(ip, rec);
+  if (rec.count > RATE_LIMIT) return res.status(429).json({ error: '请求过于频繁，请稍后再试' });
+  next();
+}
+
+/* ================= 数据层 ================= */
+const EMPTY_DB = { users: [], announcements: [], codes: {}, adminCodes: {} };
+let db = JSON.parse(JSON.stringify(EMPTY_DB));
+
+function loadDB() {
+  if (fs.existsSync(DB_FILE)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+      db = Object.assign(JSON.parse(JSON.stringify(EMPTY_DB)), raw);
+    } catch (e) {
+      console.error('读取数据失败：', e.message);
+    }
+  }
+  ['users', 'announcements'].forEach(k => { if (!Array.isArray(db[k])) db[k] = []; });
+  ['codes', 'adminCodes'].forEach(k => { if (!db[k] || typeof db[k] !== 'object') db[k] = {}; });
+}
+function saveDB() {
+  try { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
+  catch (e) { console.error('写入数据失败：', e.message); }
+}
+
+/* ================= 密码 ================= */
+const KEYLEN = 64;
+function hashPassword(password, salt) {
+  salt = salt || crypto.randomBytes(16).toString('hex');
+  return { salt, hash: crypto.scryptSync(password, salt, KEYLEN).toString('hex') };
+}
+function verifyPassword(password, salt, hash) {
+  if (typeof password !== 'string' || !salt || !hash) return false;
+  try {
+    const h = crypto.scryptSync(password, salt, KEYLEN);
+    const known = Buffer.from(hash, 'hex');
+    return h.length === known.length && crypto.timingSafeEqual(h, known);
+  } catch (e) { return false; }
+}
+
+/* ================= 工具 ================= */
+const QQ_MAIL_RE = /^[1-9]\d{4,10}@qq\.com$/i;
+const ACCOUNT_RE = /^[A-Za-z0-9]{4,16}$/;
+const AVATARS = ['🎮','🐱','🐶','🦊','🐼','🦁','🐸','🐙','👾','🤖','🍌','⚔️','🛡️','🔥','⭐','🌙','🍀','🎯','💎','🚀'];
+const WEEK = 7 * 24 * 3600 * 1000;
+
+const pickEmoji = () => AVATARS[crypto.randomInt(0, AVATARS.length)];
+
+function genAccountId() {
+  let id;
+  do {
+    id = '';
+    for (let i = 0; i < 20; i++) id += crypto.randomInt(0, 10);
+  } while (db.users.some(u => u.id === id));
+  return id;
+}
+function maskEmail(email) {
+  const [name, domain] = String(email).split('@');
+  if (!domain) return email;
+  const head = name.slice(0, Math.min(3, name.length));
+  const tail = name.length > 5 ? name.slice(-3) : '';
+  return head + '****' + tail + '@' + domain;
+}
+function normalizeStats(s) {
+  s = s || {};
+  return {
+    kills: Number(s.kills) || 0,
+    deaths: Number(s.deaths) || 0,
+    playtime: Number(s.playtime) || 0
+  };
+}
+function kdOf(stats) {
+  if (!stats.deaths) return stats.kills;
+  return Math.round((stats.kills / stats.deaths) * 100) / 100;
+}
+
+/* ================= 视图 ================= */
+function meView(u) {
+  const stats = normalizeStats(u.stats);
+  const isAdmin = !!u.isAdmin;
+  return {
+    id: u.id,
+    email: u.email,
+    account: u.account,
+    nickname: u.nickname,
+    avatar: u.avatar || '🎮',
+    isAdmin,
+    tags: Array.isArray(u.tags) ? u.tags : [],
+    hidden: !!u.hidden,
+    banned: !!u.banned,
+    banReason: u.banReason || '',
+    stats,
+    kd: kdOf(stats),
+    lastNicknameChange: u.lastNicknameChange || 0,
+    nicknameAvailableAt: isAdmin ? 0 : (u.lastNicknameChange || 0) + WEEK,
+    warnings: (u.warnings || []).slice().sort((a, b) => b.time - a.time).slice(0, 20),
+    createdAt: u.createdAt || 0
+  };
+}
+function publicView(u) {
+  if (u.hidden && !u.isAdmin) {
+    return { id: u.id, nickname: '已隐藏', avatar: '❓', isAdmin: false, tags: [], hidden: true, stats: null, kd: null };
+  }
+  const stats = normalizeStats(u.stats);
+  return {
+    id: u.id, nickname: u.nickname, avatar: u.avatar || '🎮',
+    isAdmin: !!u.isAdmin, tags: u.tags || [], hidden: false, stats, kd: kdOf(stats)
+  };
+}
+
+/* ================= 会话 ================= */
+const sessions = new Map();
+const createSession = userId => {
+  const token = crypto.randomBytes(24).toString('hex');
+  sessions.set(token, { userId, createdAt: Date.now() });
+  return token;
+};
+
+function auth(req, res, next) {
+  const h = req.headers.authorization || '';
+  const token = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+  const sess = token && sessions.get(token);
+  if (!sess) return res.status(401).json({ error: '登录已过期，请重新登录' });
+  const user = db.users.find(u => u.id === sess.userId);
+  if (!user) { sessions.delete(token); return res.status(401).json({ error: '账号不存在' }); }
+  if (user.banned) {
+    sessions.delete(token);
+    return res.status(403).json({ error: '该账号已被封禁' + (user.banReason ? '：' + user.banReason : ''), banned: true });
+  }
+  req.user = user; req.token = token; next();
+}
+function adminOnly(req, res, next) {
+  if (!req.user || !req.user.isAdmin) return res.status(403).json({ error: '需要管理员权限' });
+  next();
+}
+
+/* ================= 管理员初始化 ================= */
+function ensureAdmin() {
+  let admin = db.users.find(u => (u.email || '').toLowerCase() === ADMIN_EMAIL);
+  if (admin) {
+    let changed = false;
+    if (!admin.isAdmin) { admin.isAdmin = true; changed = true; }
+    if (!Array.isArray(admin.tags) || admin.tags.length === 0) { admin.tags = ['管理员', '作者']; changed = true; }
+    if (changed) saveDB();
+    return;
+  }
+  const { salt, hash } = hashPassword(ADMIN_PASSWORD);
+  db.users.push({
+    id: genAccountId(),
+    email: ADMIN_EMAIL,
+    account: 'BananaCi',
+    nickname: '香蕉慈',
+    salt, hash,
+    avatar: '🍌',
+    isAdmin: true,
+    tags: ['管理员', '作者'],
+    hidden: false, banned: false, banReason: '',
+    warnings: [],
+    stats: { kills: 0, deaths: 0, playtime: 0 },
+    lastNicknameChange: 0,
+    createdAt: Date.now()
+  });
+  saveDB();
+  console.log('[初始化] 管理员账号已创建：' + ADMIN_EMAIL);
+}
+
+/* ==========================================================
+ *  接口
+ * ========================================================== */
+
+/* 注册验证码 */
+app.post('/api/send-code', rateLimit, async (req, res) => {
+  const email = String((req.body || {}).email || '').trim();
+  if (!QQ_MAIL_RE.test(email)) return res.status(400).json({ error: '请输入正确的 QQ 邮箱（如 12345678@qq.com）' });
+  if (db.users.some(u => (u.email || '').toLowerCase() === email.toLowerCase())) {
+    return res.status(400).json({ error: '该邮箱已被注册' });
+  }
+  try {
+    const r = await fetch(OTP_URL + '/send_code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码发送失败' });
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('[OTP] 发送失败：', e.message);
+    res.status(502).json({ error: '验证码服务暂时不可用' });
+  }
+});
+
+/* 注册 */
+app.post('/api/register', async (req, res) => {
+  const b = req.body || {};
+  const email = String(b.email || '').trim();
+  const account = String(b.account || '').trim();
+  const nickname = String(b.nickname || '').trim();
+  const code = String(b.code || '').trim();
+  const password = String(b.password || '');
+  const password2 = String(b.password2 || '');
+
+  if (!QQ_MAIL_RE.test(email)) return res.status(400).json({ error: '请输入正确的 QQ 邮箱' });
+  if (db.users.some(u => (u.email || '').toLowerCase() === email.toLowerCase())) {
+    return res.status(400).json({ error: '该邮箱已被注册' });
+  }
+  if (!ACCOUNT_RE.test(account)) return res.status(400).json({ error: '账号名称只能由英文和数字组成，长度 4-16 位' });
+  if (db.users.some(u => (u.account || '').toLowerCase() === account.toLowerCase())) {
+    return res.status(400).json({ error: '该账号名称已被占用' });
+  }
+  if (!nickname) return res.status(400).json({ error: '请填写显示名称' });
+  if (nickname.length > 16) return res.status(400).json({ error: '显示名称最多 16 个字符' });
+
+  try {
+    const vr = await fetch(OTP_URL + '/verify_code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, code })
+    });
+    const vd = await vr.json().catch(() => ({}));
+    if (!vr.ok || !vd.ok) return res.status(400).json({ error: vd.msg || '验证码不正确' });
+  } catch (e) {
+    console.error('[OTP] 校验失败：', e.message);
+    return res.status(502).json({ error: '验证码服务暂时不可用' });
+  }
+
+  if (password.length < 6 || password.length > 20) return res.status(400).json({ error: '密码长度需为 6-20 位' });
+  if (password !== password2) return res.status(400).json({ error: '两次输入的密码不一致' });
+
+  const { salt, hash } = hashPassword(password);
+  const user = {
+    id: genAccountId(), email, account, nickname, salt, hash,
+    avatar: pickEmoji(), isAdmin: false, tags: [],
+    hidden: false, banned: false, banReason: '',
+    warnings: [],
+    stats: { kills: 0, deaths: 0, playtime: 0 },
+    lastNicknameChange: 0, createdAt: Date.now()
+  };
+  db.users.push(user);
+  delete db.codes[email.toLowerCase()];
+  saveDB();
+  res.json({ ok: true, id: user.id });
+});
+
+/* 登录（管理员强制邮箱验证码） */
+app.post('/api/login', rateLimit, (req, res) => {
+  const b = req.body || {};
+  const account = String(b.account || '').trim().toLowerCase();
+  const password = String(b.password || '');
+  const code = String(b.code || '').trim();
+
+  if (!account || !password) return res.status(400).json({ error: '请输入账号和密码' });
+
+  const user = db.users.find(u =>
+    (u.email || '').toLowerCase() === account || (u.account || '').toLowerCase() === account
+  );
+  if (!user || !verifyPassword(password, user.salt, user.hash)) {
+    return res.status(400).json({ error: '账号或密码错误' });
+  }
+  if (user.banned) {
+    return res.status(403).json({ error: '该账号已被封禁' + (user.banReason ? '：' + user.banReason : '') });
+  }
+
+  if (user.isAdmin) {
+    const key = user.email.toLowerCase();
+    if (!code) {
+      const c = String(crypto.randomInt(100000, 1000000));
+      db.adminCodes[key] = { code: c, expire: Date.now() + 5 * 60 * 1000 };
+      saveDB();
+      console.log(`[管理员登录验证码] ${user.email} => ${c}`);
+      return res.json({
+        needCode: true,
+        email: maskEmail(user.email),
+      });
+    }
+    const rec = db.adminCodes[key];
+    if (!rec || rec.expire < Date.now()) return res.status(400).json({ error: '验证码已过期，请重新发送' });
+    if (rec.code !== code) return res.status(400).json({ error: '验证码不正确' });
+    delete db.adminCodes[key];
+    saveDB();
+  }
+
+  const token = createSession(user.id);
+  res.json({ token, user: meView(user) });
+});
+
+/* 退出 */
+app.post('/api/logout', auth, (req, res) => {
+  sessions.delete(req.token);
+  res.json({ ok: true });
+});
+
+/* 我的信息 */
+app.get('/api/me', auth, (req, res) => res.json({ user: meView(req.user) }));
+
+/* 修改头像 */
+app.post('/api/me/avatar', auth, (req, res) => {
+  const avatar = String((req.body || {}).avatar || '');
+  if (!AVATARS.includes(avatar)) return res.status(400).json({ error: '无效的头像' });
+  req.user.avatar = avatar;
+  saveDB();
+  res.json({ ok: true, user: meView(req.user) });
+});
+
+/* 修改昵称（7 天冷却） */
+app.post('/api/me/nickname', auth, (req, res) => {
+  const u = req.user;
+  const nickname = String((req.body || {}).nickname || '').trim();
+  if (!nickname) return res.status(400).json({ error: '昵称不能为空' });
+  if (nickname.length > 16) return res.status(400).json({ error: '昵称最多 16 个字符' });
+  if (nickname === u.nickname) return res.status(400).json({ error: '新昵称与当前昵称相同' });
+
+  const last = u.lastNicknameChange || 0;
+  if (!u.isAdmin && Date.now() - last < WEEK) {
+    return res.status(400).json({ error: '昵称每 7 天只能修改一次', nextAt: last + WEEK });
+  }
+  u.nickname = nickname;
+  u.lastNicknameChange = Date.now();
+  saveDB();
+  res.json({ ok: true, user: meView(u) });
+});
+
+/* 资料可见性 */
+app.post('/api/me/visibility', auth, (req, res) => {
+  req.user.hidden = !!(req.body || {}).hidden;
+  saveDB();
+  res.json({ ok: true, user: meView(req.user) });
+});
+
+/* 标记警告已读 */
+app.post('/api/me/warnings/read', auth, (req, res) => {
+  (req.user.warnings || []).forEach(w => { w.read = true; });
+  saveDB();
+  res.json({ ok: true });
+});
+
+/* 注销账号（管理员禁止） */
+app.post('/api/me/delete', auth, (req, res) => {
+  const u = req.user;
+  if (u.isAdmin) return res.status(403).json({ error: '管理员账号无法被注销' });
+  const password = String((req.body || {}).password || '');
+  if (!verifyPassword(password, u.salt, u.hash)) return res.status(400).json({ error: '密码不正确' });
+
+  db.users = db.users.filter(x => x.id !== u.id);
+  sessions.delete(req.token);
+  saveDB();
+  res.json({ ok: true });
+});
+
+/* 公告 */
+app.get('/api/announcements', auth, (req, res) => {
+  res.json({ list: db.announcements.slice().sort((a, b) => b.time - a.time) });
+});
+
+app.post('/api/announcements', auth, adminOnly, (req, res) => {
+  const b = req.body || {};
+  const title = String(b.title || '').trim() || '全服公告';
+  const content = String(b.content || '').trim();
+  if (!content) return res.status(400).json({ error: '公告内容不能为空' });
+  if (content.length > 500) return res.status(400).json({ error: '公告内容最多 500 字' });
+
+  const item = {
+    id: crypto.randomBytes(8).toString('hex'),
+    title, content,
+    authorId: req.user.id,
+    authorName: req.user.nickname,
+    authorIsAdmin: true,
+    time: Date.now()
+  };
+  db.announcements.push(item);
+  saveDB();
+  res.json({ ok: true, item });
+});
+
+app.delete('/api/announcements/:id', auth, adminOnly, (req, res) => {
+  const before = db.announcements.length;
+  db.announcements = db.announcements.filter(a => a.id !== req.params.id);
+  if (db.announcements.length === before) return res.status(404).json({ error: '公告不存在' });
+  saveDB();
+  res.json({ ok: true });
+});
+
+/* 查看玩家资料 */
+app.get('/api/users/:id', auth, (req, res) => {
+  const target = db.users.find(u => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  if (req.user.isAdmin) return res.json({ user: meView(target), adminView: true });
+  res.json({ user: publicView(target), adminView: false });
+});
+
+/* ================= 管理员后台 ================= */
+app.get('/api/admin/users', auth, adminOnly, (req, res) => {
+  const list = db.users.map(meView).sort((a, b) => {
+    if (a.isAdmin !== b.isAdmin) return a.isAdmin ? -1 : 1;
+    return b.createdAt - a.createdAt;
+  });
+  res.json({ list });
+});
+
+app.post('/api/admin/users/:id/ban', auth, adminOnly, (req, res) => {
+  const target = db.users.find(u => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  if (target.isAdmin) return res.status(400).json({ error: '无法封禁管理员账号' });
+  target.banned = true;
+  target.banReason = String((req.body || {}).reason || '').trim() || '违反用户协议';
+  for (const [t, s] of sessions) if (s.userId === target.id) sessions.delete(t);
+  saveDB();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:id/unban', auth, adminOnly, (req, res) => {
+  const target = db.users.find(u => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  target.banned = false;
+  target.banReason = '';
+  saveDB();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:id/warn', auth, adminOnly, (req, res) => {
+  const target = db.users.find(u => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  if (target.isAdmin) return res.status(400).json({ error: '无法警告管理员账号' });
+  const text = String((req.body || {}).text || '').trim();
+  if (!text) return res.status(400).json({ error: '警告内容不能为空' });
+  if (text.length > 300) return res.status(400).json({ error: '警告内容最多 300 字' });
+
+  target.warnings = target.warnings || [];
+  target.warnings.push({
+    id: crypto.randomBytes(6).toString('hex'),
+    text, time: Date.now(), read: false, from: req.user.nickname
+  });
+  saveDB();
+  res.json({ ok: true });
+});
+
+/* ================= 兜底（修复后顺序） ================= */
+app.get('/favicon.ico', (req, res) => res.status(204).end());
+
+// API 未匹配 → JSON 404（必须在页面兜底之前）
+app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));
+
+// 页面兜底
+app.get('*', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
+
+// 错误处理（最后）
+app.use((err, req, res, next) => {
+  if (err && err.type === 'entity.parse.failed') return res.status(400).json({ error: '请求格式错误' });
+  console.error(err);
+  res.status(500).json({ error: '服务器内部错误' });
+});
+
+/* ================= 启动 ================= */
+loadDB();
+ensureAdmin();
+app.listen(PORT, () => {
+  console.log('');
+  console.log('  Nova Online 已启动 → http://localhost:' + PORT);
+  console.log('  管理员：' + ADMIN_EMAIL + '（登录需邮箱验证码）');
+  console.log('');
+});
