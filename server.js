@@ -13,6 +13,19 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const REDIS_URL = (process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/$/, '');
+const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || '';
+const REDIS_KEY = process.env.REDIS_KEY || 'nova:db';
+const useRedis = !!(REDIS_URL && REDIS_TOKEN);
+
+async function redis(cmd) {
+  const r = await fetch(REDIS_URL, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + REDIS_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(cmd)
+  });
+  return r.json();
+}
 const OTP_URL = (process.env.OTP_URL || 'http://127.0.0.1:10000').replace(/\/$/, '');
 
 const ADMIN_EMAIL = '3546710072@qq.com';
@@ -40,7 +53,16 @@ function rateLimit(req, res, next) {
 const EMPTY_DB = { users: [], announcements: [], codes: {}, adminCodes: {} };
 let db = JSON.parse(JSON.stringify(EMPTY_DB));
 
-function loadDB() {
+async function loadDB() {
+  if (useRedis) {
+    try {
+      const out = await redis(['GET', REDIS_KEY]);
+      if (out && out.result) {
+        db = Object.assign(JSON.parse(JSON.stringify(EMPTY_DB)), JSON.parse(out.result));
+      }
+    } catch (e) { console.error('Redis 读取失败：', e.message); }
+    return;
+  }
   if (fs.existsSync(DB_FILE)) {
     try {
       const raw = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
@@ -49,10 +71,12 @@ function loadDB() {
       console.error('读取数据失败：', e.message);
     }
   }
-  ['users', 'announcements'].forEach(k => { if (!Array.isArray(db[k])) db[k] = []; });
-  ['codes', 'adminCodes'].forEach(k => { if (!db[k] || typeof db[k] !== 'object') db[k] = {}; });
 }
 function saveDB() {
+  if (useRedis) {
+    redis(['SET', REDIS_KEY, JSON.stringify(db)]).catch(e => console.error('Redis 写入失败：', e.message));
+    return;
+  }
   try { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
   catch (e) { console.error('写入数据失败：', e.message); }
 }
@@ -485,11 +509,16 @@ app.use((err, req, res, next) => {
 });
 
 /* ================= 启动 ================= */
-loadDB();
-ensureAdmin();
-app.listen(PORT, () => {
+(async () => {
+  await loadDB();
+  ['users', 'announcements'].forEach(k => { if (!Array.isArray(db[k])) db[k] = []; });
+  ['codes', 'adminCodes'].forEach(k => { if (!db[k] || typeof db[k] !== 'object') db[k] = {}; });
+  ensureAdmin();
+  app.listen(PORT, () => {
   console.log('');
   console.log('  Nova Online 已启动 → http://localhost:' + PORT);
-  console.log('  管理员：' + ADMIN_EMAIL + '（登录需邮箱验证码）');
-  console.log('');
-});
+    console.log('  管理员：' + ADMIN_EMAIL + '（登录需邮箱验证码）');
+    console.log('  存储：' + (useRedis ? 'Upstash Redis' : DB_FILE));
+    console.log('');
+  });
+})();
