@@ -182,9 +182,9 @@
     box-shadow:0 0 14px rgba(91,140,255,.7)}
   .dock::before{
     content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
-    background:radial-gradient(120% 160% at 20% -20%,rgba(255,255,255,.35),transparent 55%),
-               radial-gradient(90% 120% at 90% 120%,rgba(91,140,255,.35),transparent 60%);
-    opacity:.85;mix-blend-mode:screen;
+    background:radial-gradient(120% 160% at 20% -20%,rgba(255,255,255,.22),transparent 55%),
+               radial-gradient(90% 120% at 90% 120%,rgba(91,140,255,.22),transparent 60%);
+    opacity:.7;mix-blend-mode:screen;
   }
   .dock button{border-radius:18px}
   .dock button.active::before{
@@ -341,22 +341,21 @@
 
   .dock{
     position:fixed;left:50%;transform:translateX(-50%);bottom:16px;
-    background:linear-gradient(160deg,rgba(255,255,255,.07),rgba(255,255,255,.015) 42%,rgba(160,200,255,.06));
-    backdrop-filter:blur(40px) saturate(220%) brightness(1.12);
-    -webkit-backdrop-filter:blur(40px) saturate(220%) brightness(1.12);
-    border:1px solid rgba(255,255,255,.16);
-    border-radius:30px;
+    background:linear-gradient(165deg,rgba(255,255,255,.035),rgba(255,255,255,.008) 45%,rgba(150,200,255,.03));
+    backdrop-filter:blur(22px) saturate(190%) brightness(1.06);
+    -webkit-backdrop-filter:blur(22px) saturate(190%) brightness(1.06);
+    border:1px solid rgba(255,255,255,.12);
+    border-radius:32px;
     box-shadow:
-      inset 0 1px 0 rgba(255,255,255,.6),
-      inset 0 -14px 26px -20px rgba(120,180,255,.45),
-      inset 6px 0 18px -14px rgba(255,255,255,.5),
-      0 26px 50px -26px rgba(0,0,0,.9);
+      inset 0 1px 0 rgba(255,255,255,.45),
+      inset 0 -10px 20px -16px rgba(120,180,255,.3),
+      0 18px 40px -28px rgba(0,0,0,.75);
     width:min(488px,calc(100% - 32px));display:flex;gap:4px;padding:8px;
     border-radius:22px;z-index:40;
   }
   .dock button{
     flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;
-    padding:8px 4px;border-radius:15px;border:0;background:transparent;
+    padding:8px 4px;border-radius:19px;border:0;background:transparent;
     color:var(--muted);font-size:10.5px;font-family:inherit;cursor:pointer;transition:.22s;
     position:relative;z-index:1;
   }
@@ -1380,7 +1379,7 @@
     chatAfter = 0;
     $('pageHost').innerHTML = `
       <div class="page-title">文明交友，拒绝暴力</div>
-      <div class="glass panel" style="padding:10px;flex-direction:row;gap:8px">
+      <div class="glass panel" style="padding:10px;flex-direction:row;gap:8px;background:rgba(255,255,255,.03);backdrop-filter:blur(24px) saturate(190%);border-color:rgba(255,255,255,.1);border-radius:24px">
         <button class="mini" data-ctab="global">世界</button>
         <button class="mini" data-ctab="friends">好友</button>
       </div>
