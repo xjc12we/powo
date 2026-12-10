@@ -113,6 +113,16 @@
   }
   .btn-code:hover:not(:disabled){background:rgba(91,140,255,.28)}
   .btn-code:disabled{color:var(--muted);background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.1);cursor:not-allowed}
+  .agree{display:flex;align-items:flex-start;gap:9px;font-size:12px;color:var(--muted);line-height:1.6;margin:2px 0 4px}
+  .agree input{appearance:none;flex:0 0 auto;width:18px;height:18px;margin-top:1px;border-radius:6px;cursor:pointer;
+    border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.06);transition:.2s;position:relative}
+  .agree input:checked{background:linear-gradient(140deg,var(--acc),var(--acc2));border-color:rgba(255,255,255,.5)}
+  .agree input:checked::after{content:"✓";position:absolute;inset:0;display:grid;place-items:center;
+    color:#07101f;font-size:12px;font-weight:900}
+  .agree button{background:none;border:0;color:var(--acc);font-family:inherit;font-size:12px;cursor:pointer;padding:0}
+  .terms-list{display:flex;flex-direction:column;gap:10px;max-height:52vh;overflow-y:auto;padding-right:4px}
+  .terms-item{font-size:13px;line-height:1.7;color:#c8d4ec}
+  .terms-item b{color:#fff;display:block;margin-bottom:2px;font-size:13px}
   .hint{font-size:11.5px;color:var(--muted);margin-top:7px;line-height:1.5}
 
   .btn{
@@ -415,6 +425,11 @@
           <div class="hint" id="loginCodeHint">验证码已发送至管理员邮箱，5 分钟内有效</div>
         </div>
 
+        <label class="agree">
+          <input type="checkbox" id="loginAgree">
+          <span>我已阅读并同意<button type="button" id="loginTerms">《用户协议》</button>，承诺文明交流、拒绝暴力与骚扰</span>
+        </label>
+
         <button type="submit" class="btn" id="loginBtn">登 录</button>
 
         <div class="auth-foot">还没有账号？<button type="button" class="link" id="goRegister">注册账号</button></div>
@@ -461,6 +476,11 @@
             <input id="regPassword2" type="password" placeholder="请再次输入密码" autocomplete="new-password">
             <button type="button" class="eye" data-for="regPassword2" aria-label="显示密码">👁</button>
           </div>
+        </label>
+
+        <label class="agree">
+          <input type="checkbox" id="regAgree">
+          <span>我已阅读并同意<button type="button" id="regTerms">《用户协议》</button>，承诺文明交流、拒绝暴力与骚扰</span>
         </label>
 
         <button type="submit" class="btn">注 册</button>
@@ -594,6 +614,40 @@
     });
   });
 
+
+  const TERMS = [
+    ['一、账号与身份', '注册须使用真实可用的 QQ 邮箱，一人一号。禁止冒用他人身份、买卖或转让账号。'],
+    ['二、文明交流', '聊天、昵称、公告中禁止辱骂、歧视、性别攻击、人身威胁与恶意刷屏。'],
+    ['三、拒绝暴力', '禁止发布、传播、索要任何涉及真实暴力、自残、恐怖主义或违法犯罪的内容。'],
+    ['四、隐私保护', '不得公开他人真实姓名、住址、电话、身份证号、社交账号等个人信息。'],
+    ['五、禁止骚扰', '未经同意不得反复私聊、拉群、发送广告或诱导充值；被拉黑后不得换号骚扰。'],
+    ['六、内容规范', '禁止色情、赌博、毒品、外挂、代练交易、诈骗与任何违反中国法律法规的内容。'],
+    ['七、作弊与破坏', '禁止使用外挂、脚本、漏洞攻击服务器，或干扰其他玩家正常游戏。'],
+    ['八、知识产权', '不得上传、传播侵犯他人著作权、商标权或商业秘密的素材。'],
+    ['九、违规处理', '违规内容将被删除；视情节给予警告、禁言、封禁直至永久封号，且不予补偿。'],
+    ['十、数据与注销', '我们仅保存账号、战绩与聊天记录用于服务本身；你可随时注销账号，数据将被删除。'],
+    ['十一、协议变更', '协议更新会在站内公告；继续使用即视为接受新版本。'],
+    ['十二、免责声明', '因网络、设备或第三方服务导致的掉线、数据延迟，我们会尽力修复但不承担赔偿责任。'],
+  ];
+  function openTerms() {
+    openModal(`
+      <h3>用户协议</h3>
+      <p class="modal-sub">最后更新：2026 年 12 月 · 请在使用前完整阅读</p>
+      <div class="terms-list">
+        ${TERMS.map(([t, c]) => `<div class="terms-item"><b>${esc(t)}</b>${esc(c)}</div>`).join('')}
+      </div>
+      <div class="modal-actions" style="margin-top:16px">
+        <button class="btn" id="termsAgree">我已阅读并同意</button>
+      </div>
+    `);
+    $('termsAgree').addEventListener('click', () => {
+      $('loginAgree').checked = true;
+      $('regAgree').checked = true;
+      closeModal();
+      toast('已同意用户协议', 'ok');
+    });
+  }
+
   /* ================= 登录 ================= */
   const loginForm = $('loginForm');
   const loginCodeField = $('loginCodeField');
@@ -606,6 +660,7 @@
     const code = $('loginCode').value.trim();
 
     if (!account || !password) return toast('请输入账号和密码', 'bad');
+    if (!$('loginAgree').checked) return toast('请先阅读并同意用户协议', 'bad');
 
     const btn = $('loginBtn');
     btn.disabled = true;
@@ -739,6 +794,7 @@
       password2: $('regPassword2').value
     };
 
+    if (!$('regAgree').checked) return toast('请先阅读并同意用户协议', 'bad');
     if (!body.email || !/^[A-Za-z0-9][A-Za-z0-9._-]{3,17}@qq\.com$/i.test(body.email)) return toast('请输入正确的 QQ 邮箱', 'bad');
     if (!/^[A-Za-z0-9]{4,16}$/.test(body.account)) return toast('账号只能由英文和数字组成，4-16 位', 'bad');
     if (!body.nickname) return toast('请填写显示名称', 'bad');
@@ -768,6 +824,7 @@
     else $('regEmail').focus({ preventScroll: true });
   }
   $('goRegister').addEventListener('click', () => switchAuth('register'));
+  document.querySelectorAll('#loginTerms, #regTerms').forEach(b => b.addEventListener('click', openTerms));
   $('goLogin').addEventListener('click', () => switchAuth('login'));
 
   /* ================= 主界面 ================= */
@@ -1203,7 +1260,7 @@
     stopChat();
     chatAfter = 0;
     $('pageHost').innerHTML = `
-      <div class="page-title">聊天</div>
+      <div class="page-title">文明交友，拒绝暴力</div>
       <div class="glass panel" style="padding:10px;flex-direction:row;gap:8px">
         <button class="mini" data-ctab="global">世界</button>
         <button class="mini" data-ctab="friends">好友</button>
@@ -1302,7 +1359,11 @@
       </div>`).join('') : '<div class="empty">还没有好友，去「找玩家」加一个</div>';
 
     $('chatBody').innerHTML = `
-      ${reqHtml ? `<div class="panel-title" style="padding:4px">好友申请</div><div class="list">${reqHtml}</div>` : ''}
+      <div class="glass panel" style="padding:16px">
+        <div class="row"><span>好友申请待处理</span><span style="font-weight:800;color:${d.requests.length ? 'var(--gold)' : 'var(--muted)'}">${d.requests.length} 条</span></div>
+        <div class="hint" style="margin-top:6px">${d.requests.length ? '下面可以直接接受或拒绝' : '暂时没有新的申请，去「找玩家」认识新朋友'}</div>
+      </div>
+      ${reqHtml ? `<div class="panel-title" style="padding:4px">待处理申请</div><div class="list">${reqHtml}</div>` : ''}
       <div class="panel-title" style="padding:4px">我的好友（${d.friends.length}）</div>
       <div class="list">${friendHtml}</div>`;
 
