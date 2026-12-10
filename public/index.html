@@ -956,11 +956,66 @@
       </div>
 
       <div class="glass panel">
+        <div class="panel-title" style="display:flex;justify-content:space-between;align-items:center">
+          <span>全服排行榜</span><span style="font-size:11px;color:var(--muted)">按 K/D</span>
+        </div>
+        <div class="list" id="lbTop"><div class="empty">加载中…</div></div>
+        <button class="btn sm" id="lbAll" style="align-self:flex-end">查看全部</button>
+      </div>
+
+      <div class="glass panel">
         <div class="row"><span>账号状态</span><span style="color:var(--ok)">● 正常</span></div>
         <div class="row"><span>资料可见性</span><span>${me.hidden ? '🔒 已隐藏' : '🌐 公开'}</span></div>
         <div class="row"><span>注册时间</span><span>${fmtDate(me.createdAt)}</span></div>
       </div>
     `;
+    renderLeaderboardTop();
+  }
+
+  /* ---------- 排行榜 ---------- */
+  async function renderLeaderboardTop() {
+    try {
+      const d = await api('/api/leaderboard?limit=5');
+      const box = $('lbTop');
+      if (!box) return;
+      if (!d.list.length) { box.innerHTML = '<div class="empty">还没有战绩数据</div>'; return; }
+      box.innerHTML = d.list.map(r => `
+        <div class="row" style="padding:6px 0">
+          <span style="flex:0 0 auto;width:22px;color:${r.rank <= 3 ? 'var(--gold)' : 'var(--muted)'};font-weight:800">${r.rank}</span>
+          <span style="flex:1;min-width:0;text-align:left;color:#dbe6ff">${esc(r.user.nickname)}</span>
+          <span style="font-weight:800">${r.kd}</span>
+        </div>`).join('');
+      $('lbAll').addEventListener('click', openLeaderboard);
+    } catch (e) {}
+  }
+
+  async function openLeaderboard(sort) {
+    sort = sort || 'kd';
+    let d;
+    try { d = await api('/api/leaderboard?limit=50&sort=' + sort); }
+    catch (e) { toast(e.message, 'bad'); return; }
+    const rows = d.list.map(r => `
+      <div class="row" style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)">
+        <span style="flex:0 0 auto;width:28px;font-weight:800;color:${r.rank <= 3 ? 'var(--gold)' : 'var(--muted)'}">${r.rank}</span>
+        <span style="flex:1;min-width:0;text-align:left">
+          <span style="color:#eaf0fb">${esc(r.user.nickname)}</span>
+          <span style="display:block;font-size:11px;color:var(--muted)">击杀 ${r.kills} · 死亡 ${r.deaths} · ${fmtPlaytime(r.playtime)}</span>
+        </span>
+        <span style="font-weight:800">${r.kd}</span>
+      </div>`).join('') || '<div class="empty">暂无数据</div>';
+
+    openModal(`
+      <h3>全服排行榜</h3>
+      <p class="modal-sub">隐藏资料与被封禁的玩家不参与排名</p>
+      <div style="display:flex;gap:8px;margin-bottom:12px">
+        <button class="mini ${sort === 'kd' ? 'green' : ''}" data-lb="kd">K/D</button>
+        <button class="mini ${sort === 'kills' ? 'green' : ''}" data-lb="kills">击杀</button>
+        <button class="mini ${sort === 'playtime' ? 'green' : ''}" data-lb="playtime">时长</button>
+      </div>
+      <div class="modal-body" style="max-height:52vh;overflow-y:auto">${rows}</div>
+      <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
+    `);
+    document.querySelectorAll('[data-lb]').forEach(b => b.addEventListener('click', () => openLeaderboard(b.dataset.lb)));
   }
 
   /* ---------- 公告 ---------- */
