@@ -597,8 +597,9 @@
     return String(id).replace(/(\d{4})(?=\d)/g, '$1 ');
   }
   function tagsHtml(tags, isAdmin) {
-    if (!tags || !tags.length) return '';
-    return tags.map(t => `<span class="tag ${isAdmin ? 'gold' : ''}">${esc(t)}</span>`).join('');
+    if (!Array.isArray(tags) || !tags.length) return '';
+    const list = isAdmin ? tags : tags.filter(t => t !== '管理员' && t !== '作者');
+    return list.map(t => `<span class="tag ${isAdmin ? 'gold' : ''}">${esc(t)}</span>`).join('');
   }
   function nameHtml(u) {
     const cls = u.isAdmin ? 'gold-text' : '';
