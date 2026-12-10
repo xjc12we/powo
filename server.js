@@ -97,7 +97,7 @@ function verifyPassword(password, salt, hash) {
 }
 
 /* ================= 工具 ================= */
-const QQ_MAIL_RE = /^[1-9]\d{4,10}@qq\.com$/i;
+const QQ_MAIL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{3,17}@qq\.com$/i;
 const ACCOUNT_RE = /^[A-Za-z0-9]{4,16}$/;
 const AVATARS = ['🎮','🐱','🐶','🦊','🐼','🦁','🐸','🐙','👾','🤖','🍌','⚔️','🛡️','🔥','⭐','🌙','🍀','🎯','💎','🚀'];
 const WEEK = 7 * 24 * 3600 * 1000;
