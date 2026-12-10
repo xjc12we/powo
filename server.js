@@ -143,6 +143,7 @@ function meView(u) {
     nickname: u.nickname,
     avatar: u.avatar || '🎮',
     isAdmin,
+    bio: u.bio || '',
     tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
     hidden: !!u.hidden,
     banned: !!u.banned,
@@ -164,6 +165,7 @@ function publicView(u) {
   return {
     id: u.id, nickname: u.nickname, avatar: u.avatar || '🎮',
     isAdmin: !!u.isAdmin,
+    bio: u.bio || '',
     tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
     hidden: false, stats, kd: kdOf(stats)
   };
@@ -373,6 +375,27 @@ app.post('/api/me/avatar', auth, (req, res) => {
   res.json({ ok: true, user: meView(req.user) });
 });
 
+/* 自定义头像（相册上传，data URL） */
+app.post('/api/me/avatar-custom', auth, (req, res) => {
+  const data = String((req.body || {}).data || '');
+  if (!/^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i.test(data)) {
+    return res.status(400).json({ error: '图片格式不支持' });
+  }
+  if (data.length > 320000) return res.status(400).json({ error: '图片太大，请选择小于 200KB 的图片' });
+  req.user.avatar = data;
+  saveDB();
+  res.json({ ok: true, user: meView(req.user) });
+});
+
+/* 个人简介 */
+app.post('/api/me/bio', auth, (req, res) => {
+  const bio = String((req.body || {}).bio || '').trim();
+  if (bio.length > 80) return res.status(400).json({ error: '简介最多 80 字' });
+  req.user.bio = bio;
+  saveDB();
+  res.json({ ok: true, user: meView(req.user) });
+});
+
 /* 修改昵称（7 天冷却） */
 app.post('/api/me/nickname', auth, (req, res) => {
   const u = req.user;
@@ -510,7 +533,9 @@ app.get('/api/friends', auth, (req, res) => {
     const u = db.users.find(x => x.id === r.from);
     return u ? { from: publicView(u), time: r.time } : null;
   }).filter(Boolean).sort((a, b) => b.time - a.time);
-  res.json({ friends, requests });
+  const blocked = (me.blocked || []).map(id => db.users.find(u => u.id === id)).filter(Boolean)
+    .map(u => ({ id: u.id, nickname: u.nickname, avatar: u.avatar }));
+  res.json({ friends, requests, blocked });
 });
 
 app.post('/api/friends/request', auth, (req, res) => {
@@ -520,6 +545,8 @@ app.post('/api/friends/request', auth, (req, res) => {
   const target = db.users.find(u => u.id === id);
   if (!target) return res.status(404).json({ error: '用户不存在' });
   if ((me.friends || []).includes(id)) return res.status(400).json({ error: '你们已经是好友' });
+  if ((me.blocked || []).includes(id)) return res.status(400).json({ error: '你已拉黑该用户，请先解除' });
+  if ((target.blocked || []).includes(me.id)) return res.status(403).json({ error: '对方已将你拉黑' });
   target.friendRequests = target.friendRequests || [];
   if (target.friendRequests.some(r => r.from === me.id)) return res.status(400).json({ error: '已发送过申请' });
   target.friendRequests.push({ from: me.id, time: Date.now() });
@@ -554,6 +581,28 @@ app.post('/api/friends/remove', auth, (req, res) => {
   me.friends = (me.friends || []).filter(x => x !== id);
   const other = db.users.find(u => u.id === id);
   if (other) other.friends = (other.friends || []).filter(x => x !== me.id);
+  saveDB();
+  res.json({ ok: true });
+});
+
+app.post('/api/friends/block', auth, (req, res) => {
+  const me = req.user, id = String((req.body || {}).id || '');
+  if (id === me.id) return res.status(400).json({ error: '不能拉黑自己' });
+  const target = db.users.find(u => u.id === id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  me.blocked = me.blocked || [];
+  if (!me.blocked.includes(id)) me.blocked.push(id);
+  me.friends = (me.friends || []).filter(x => x !== id);
+  target.friends = (target.friends || []).filter(x => x !== me.id);
+  me.friendRequests = (me.friendRequests || []).filter(r => r.from !== id);
+  target.friendRequests = (target.friendRequests || []).filter(r => r.from !== me.id);
+  saveDB();
+  res.json({ ok: true });
+});
+
+app.post('/api/friends/unblock', auth, (req, res) => {
+  const id = String((req.body || {}).id || '');
+  req.user.blocked = (req.user.blocked || []).filter(x => x !== id);
   saveDB();
   res.json({ ok: true });
 });
@@ -596,6 +645,10 @@ app.delete('/api/chat/global/:id', auth, adminOnly, (req, res) => {
 
 app.get('/api/chat/dm/:id', auth, (req, res) => {
   const me = req.user, myId = me.id, other = req.params.id;
+  const peer0 = db.users.find(u => u.id === other);
+  if (peer0 && ((me.blocked || []).includes(other) || (peer0.blocked || []).includes(myId))) {
+    return res.status(403).json({ error: '你们之间已拉黑，无法私聊' });
+  }
   if (!(me.friends || []).includes(other) && myId !== other) {
     return res.status(403).json({ error: '只能和好友私聊' });
   }
@@ -613,6 +666,9 @@ app.post('/api/chat/dm/:id', auth, (req, res) => {
   const other = db.users.find(u => u.id === req.params.id);
   if (!other) return res.status(404).json({ error: '用户不存在' });
   if (!(me.friends || []).includes(other.id)) return res.status(403).json({ error: '只能和好友私聊' });
+  if ((me.blocked || []).includes(other.id) || (other.blocked || []).includes(me.id)) {
+    return res.status(403).json({ error: '你们之间已拉黑，无法私聊' });
+  }
   if (me.muted) return res.status(403).json({ error: '你已被禁言，无法发言' });
   const text = String((req.body || {}).text || '').trim();
   if (!text) return res.status(400).json({ error: '内容不能为空' });
@@ -726,6 +782,8 @@ app.use((err, req, res, next) => {
     if (!Array.isArray(u.friends)) u.friends = [];
     if (!Array.isArray(u.friendRequests)) u.friendRequests = [];
     if (typeof u.muted !== 'boolean') u.muted = false;
+    if (!Array.isArray(u.blocked)) u.blocked = [];
+    if (typeof u.bio !== 'string') u.bio = '';
     if (!u.isAdmin && Array.isArray(u.tags)) {
       u.tags = u.tags.filter(t => t !== '管理员' && t !== '作者');
     }
@@ -735,6 +793,8 @@ app.use((err, req, res, next) => {
     if (!Array.isArray(u.friends)) u.friends = [];
     if (!Array.isArray(u.friendRequests)) u.friendRequests = [];
     if (typeof u.muted !== 'boolean') u.muted = false;
+    if (!Array.isArray(u.blocked)) u.blocked = [];
+    if (typeof u.bio !== 'string') u.bio = '';
     if (!u.isAdmin && Array.isArray(u.tags)) {
       u.tags = u.tags.filter(t => t !== '管理员' && t !== '作者');
     }
