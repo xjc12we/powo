@@ -460,6 +460,7 @@
     <nav class="glass dock" id="dock">
       <button data-page="home" class="active"><span class="ico">🏠</span>主页</button>
       <button data-page="news"><span class="ico">📢</span>公告</button>
+      <button data-page="chat"><span class="ico">💬</span>聊天</button>
       <button data-page="profile"><span class="ico">👤</span>个人信息</button>
       <button data-page="search"><span class="ico">🔍</span>找玩家</button>
       <button data-page="admin" id="adminTab" class="hidden"><span class="ico">🛡️</span>管理</button>
@@ -778,6 +779,7 @@
     else if (page === 'news') renderNews();
     else if (page === 'profile') renderProfile();
     else if (page === 'search') renderSearch();
+    else if (page === 'chat') renderChat();
     else if (page === 'admin') renderAdmin();
   }
 
@@ -1143,9 +1145,184 @@
             <div class="row"><span>游玩时长</span><span>${fmtPlaytime(s.playtime)}</span></div>
           </div>
         </div>
-        <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
+        <div class="modal-actions">
+          <button class="btn" id="addFriendBtn">加好友</button>
+          <button class="btn" data-close>关闭</button>
+        </div>
       `);
     } catch (err) { toast(err.message, 'bad'); }
+  }
+
+
+  /* ---------- 聊天 ---------- */
+  let chatTimer = null;
+  let chatTab = 'global';
+  let chatAfter = 0;
+
+  function stopChat() { if (chatTimer) { clearInterval(chatTimer); chatTimer = null; } }
+
+  function renderChat() {
+    stopChat();
+    chatAfter = 0;
+    $('pageHost').innerHTML = `
+      <div class="page-title">聊天</div>
+      <div class="glass panel" style="padding:10px;flex-direction:row;gap:8px">
+        <button class="mini" data-ctab="global">世界</button>
+        <button class="mini" data-ctab="friends">好友</button>
+      </div>
+      <div id="chatBody"></div>
+    `;
+    $('pageHost').querySelectorAll('[data-ctab]').forEach(b => {
+      b.addEventListener('click', () => { chatTab = b.dataset.ctab; chatAfter = 0; paintChat(); });
+    });
+    paintChat();
+  }
+
+  function paintChat() {
+    stopChat();
+    if (chatTab === 'global') return paintGlobalChat();
+    return paintFriends();
+  }
+
+  function paintGlobalChat() {
+    $('chatBody').innerHTML = `
+      <div class="glass panel">
+        <div class="list" id="msgList" style="max-height:46vh;overflow-y:auto">
+          <div class="empty">加载中…</div>
+        </div>
+        <div class="row-input" style="margin-top:12px">
+          <input id="chatInput" maxlength="300" placeholder="说点什么…">
+          <button class="btn sm" id="chatSend">发送</button>
+        </div>
+        <div class="hint">世界频道，所有人可见；被禁言时无法发送</div>
+      </div>`;
+    const load = async () => {
+      try {
+        const d = await api('/api/chat/global?after=' + chatAfter);
+        if (!d.list.length) return;
+        const box = $('msgList');
+        if (chatAfter === 0) box.innerHTML = '';
+        d.list.forEach(m => {
+          chatAfter = Math.max(chatAfter, m.time);
+          const mine = m.from === state.me.id;
+          box.insertAdjacentHTML('beforeend', `
+            <div style="padding:8px 4px;border-bottom:1px solid rgba(255,255,255,.06)">
+              <div style="font-size:11.5px;color:var(--muted);margin-bottom:3px">
+                ${mine ? '我' : esc(m.name)} · ${fmtTime(m.time)}
+              </div>
+              <div style="font-size:13.5px;line-height:1.55;word-break:break-word">${esc(m.text)}</div>
+            </div>`);
+        });
+        box.scrollTop = box.scrollHeight;
+      } catch (e) { /* 忽略轮询错误 */ }
+    };
+    const send = async () => {
+      const text = $('chatInput').value.trim();
+      if (!text) return;
+      try {
+        await api('/api/chat/global', { method: 'POST', body: { text } });
+        $('chatInput').value = '';
+        await load();
+      } catch (err) { toast(err.message, 'bad'); }
+    };
+    $('chatSend').addEventListener('click', send);
+    $('chatInput').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+    load();
+    chatTimer = setInterval(load, 4000);
+  }
+
+  async function paintFriends() {
+    stopChat();
+    $('chatBody').innerHTML = '<div class="empty">加载中…</div>';
+    let d;
+    try { d = await api('/api/friends'); }
+    catch (e) { toast(e.message, 'bad'); return; }
+
+    const reqHtml = d.requests.length ? d.requests.map(r => `
+      <div class="glass user-item">
+        <div class="user-left">
+          <div class="user-avatar">${esc(r.from.avatar)}</div>
+          <div><div class="user-name">${esc(r.from.nickname)}</div>
+            <div class="user-acc">请求加你为好友</div></div>
+        </div>
+        <div class="user-actions">
+          <button class="mini green" data-acc="${esc(r.from.id)}">接受</button>
+          <button class="mini red" data-dec="${esc(r.from.id)}">拒绝</button>
+        </div>
+      </div>`).join('') : '';
+
+    const friendHtml = d.friends.length ? d.friends.map(f => `
+      <div class="glass user-item">
+        <div class="user-left">
+          <div class="user-avatar">${esc(f.avatar)}</div>
+          <div><div class="user-name">${esc(f.nickname)}</div>
+            <div class="user-acc">K/D ${f.kd}</div></div>
+        </div>
+        <div class="user-actions">
+          <button class="mini" data-dm="${esc(f.id)}">私聊</button>
+        </div>
+      </div>`).join('') : '<div class="empty">还没有好友，去「找玩家」加一个</div>';
+
+    $('chatBody').innerHTML = `
+      ${reqHtml ? `<div class="panel-title" style="padding:4px">好友申请</div><div class="list">${reqHtml}</div>` : ''}
+      <div class="panel-title" style="padding:4px">我的好友（${d.friends.length}）</div>
+      <div class="list">${friendHtml}</div>`;
+
+    $('chatBody').querySelectorAll('[data-acc]').forEach(b => b.addEventListener('click', async () => {
+      try { await api('/api/friends/accept', { method: 'POST', body: { id: b.dataset.acc } }); toast('已添加好友', 'ok'); paintFriends(); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
+    $('chatBody').querySelectorAll('[data-dec]').forEach(b => b.addEventListener('click', async () => {
+      try { await api('/api/friends/decline', { method: 'POST', body: { id: b.dataset.dec } }); paintFriends(); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
+    $('chatBody').querySelectorAll('[data-dm]').forEach(b => b.addEventListener('click', () => openDM(b.dataset.dm)));
+  }
+
+  let dmTimer = null;
+  async function openDM(id) {
+    let after = 0;
+    openModal(`
+      <h3>私聊</h3>
+      <div class="modal-body">
+        <div id="dmList" style="max-height:40vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px"></div>
+        <div class="row-input">
+          <input id="dmInput" maxlength="300" placeholder="输入消息…">
+          <button class="btn sm" id="dmSend">发送</button>
+        </div>
+      </div>
+      <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
+    `);
+    const load = async () => {
+      try {
+        const d = await api('/api/chat/dm/' + id + '?after=' + after);
+        const box = $('dmList');
+        d.list.forEach(m => {
+          after = Math.max(after, m.time);
+          const mine = m.from === state.me.id;
+          box.insertAdjacentHTML('beforeend', `
+            <div style="align-self:${mine ? 'flex-end' : 'flex-start'};max-width:85%;
+                        background:${mine ? 'rgba(91,140,255,.28)' : 'rgba(255,255,255,.08)'};
+                        padding:8px 12px;border-radius:12px;font-size:13.5px;word-break:break-word">
+              ${esc(m.text)}
+            </div>`);
+        });
+        if (d.list.length) box.scrollTop = box.scrollHeight;
+      } catch (e) {}
+    };
+    const send = async () => {
+      const text = $('dmInput').value.trim();
+      if (!text) return;
+      try { await api('/api/chat/dm/' + id, { method: 'POST', body: { text } }); $('dmInput').value = ''; await load(); }
+      catch (e) { toast(e.message, 'bad'); }
+    };
+    $('dmSend').addEventListener('click', send);
+    $('dmInput').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+    load();
+    if (dmTimer) clearInterval(dmTimer);
+    dmTimer = setInterval(load, 4000);
+    const origClose = closeModal;
+    closeModal = function () { if (dmTimer) { clearInterval(dmTimer); dmTimer = null; } origClose(); };
   }
 
   /* ---------- 管理员后台 ---------- */
@@ -1179,6 +1356,9 @@
         </div>
         <div class="user-actions">
           <button class="mini" data-act="view" data-id="${u.id}">查看</button>
+          ${(state.me.email === '3546710072@qq.com' && !u.isAdmin) ? `<button class="mini green" data-act="promote" data-id="${u.id}">提拔管理员</button>` : ''}
+          ${(state.me.email === '3546710072@qq.com' && u.isAdmin && u.id !== state.me.id) ? `<button class="mini red" data-act="demote" data-id="${u.id}">取消管理员</button>` : ''}
+          ${!u.isAdmin ? `<button class="mini ${u.muted ? 'green' : 'red'}" data-act="${u.muted ? 'unmute' : 'mute'}" data-id="${u.id}">${u.muted ? '解除禁言' : '禁言'}</button>` : ''}
           ${u.isAdmin ? '' : `
             <button class="mini ${u.banned ? 'green' : 'red'}" data-act="${u.banned ? 'unban' : 'ban'}" data-id="${u.id}">
               ${u.banned ? '解封' : '封禁'}
@@ -1278,6 +1458,24 @@
           renderAdmin();
         } catch (err) { toast(err.message, 'bad'); }
       });
+      return;
+    }
+
+    if (act === 'promote' || act === 'demote') {
+      try {
+        await api('/api/author/users/' + id + '/role', { method: 'POST', body: { isAdmin: act === 'promote' } });
+        toast(act === 'promote' ? '已提拔为管理员' : '已取消管理员', 'ok');
+        renderAdmin();
+      } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+
+    if (act === 'mute' || act === 'unmute') {
+      try {
+        await api('/api/admin/users/' + id + '/mute', { method: 'POST', body: { muted: act === 'mute' } });
+        toast(act === 'mute' ? '已禁言' : '已解除禁言', 'ok');
+        renderAdmin();
+      } catch (err) { toast(err.message, 'bad'); }
       return;
     }
 
