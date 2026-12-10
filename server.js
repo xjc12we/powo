@@ -167,22 +167,33 @@ function publicView(u) {
 }
 
 /* ================= 会话 ================= */
-const sessions = new Map();
-const createSession = userId => {
-  const token = crypto.randomBytes(24).toString('hex');
-  sessions.set(token, { userId, createdAt: Date.now() });
-  return token;
-};
+const SESSION_SECRET = process.env.SESSION_SECRET || 'nova-default-secret-change-me';
+
+// 无状态签名 token：服务重启/休眠后依然有效
+function signToken(userId) {
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(String(userId)).digest('hex');
+  return userId + '.' + sig;
+}
+function verifyToken(token) {
+  if (typeof token !== 'string') return null;
+  const i = token.lastIndexOf('.');
+  if (i <= 0) return null;
+  const uid = token.slice(0, i);
+  const sig = token.slice(i + 1);
+  const want = crypto.createHmac('sha256', SESSION_SECRET).update(uid).digest('hex');
+  if (sig.length !== want.length) return null;
+  return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want)) ? uid : null;
+}
+const createSession = userId => signToken(userId);
 
 function auth(req, res, next) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
-  const sess = token && sessions.get(token);
-  if (!sess) return res.status(401).json({ error: '登录已过期，请重新登录' });
-  const user = db.users.find(u => u.id === sess.userId);
-  if (!user) { sessions.delete(token); return res.status(401).json({ error: '账号不存在' }); }
+  const uid = verifyToken(token);
+  if (!uid) return res.status(401).json({ error: '登录已过期，请重新登录' });
+  const user = db.users.find(u => u.id === uid);
+  if (!user) return res.status(401).json({ error: '账号不存在' });
   if (user.banned) {
-    sessions.delete(token);
     return res.status(403).json({ error: '该账号已被封禁' + (user.banReason ? '：' + user.banReason : ''), banned: true });
   }
   req.user = user; req.token = token; next();
@@ -344,7 +355,6 @@ app.post('/api/login', rateLimit, (req, res) => {
 
 /* 退出 */
 app.post('/api/logout', auth, (req, res) => {
-  sessions.delete(req.token);
   res.json({ ok: true });
 });
 
@@ -400,7 +410,6 @@ app.post('/api/me/delete', auth, (req, res) => {
   if (!verifyPassword(password, u.salt, u.hash)) return res.status(400).json({ error: '密码不正确' });
 
   db.users = db.users.filter(x => x.id !== u.id);
-  sessions.delete(req.token);
   saveDB();
   res.json({ ok: true });
 });
@@ -461,7 +470,6 @@ app.post('/api/admin/users/:id/ban', auth, adminOnly, (req, res) => {
   if (target.isAdmin) return res.status(400).json({ error: '无法封禁管理员账号' });
   target.banned = true;
   target.banReason = String((req.body || {}).reason || '').trim() || '违反用户协议';
-  for (const [t, s] of sessions) if (s.userId === target.id) sessions.delete(t);
   saveDB();
   res.json({ ok: true });
 });
