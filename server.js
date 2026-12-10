@@ -146,6 +146,7 @@ function meView(u) {
     tags: Array.isArray(u.tags) ? u.tags : [],
     hidden: !!u.hidden,
     banned: !!u.banned,
+    muted: !!u.muted,
     banReason: u.banReason || '',
     stats,
     kd: kdOf(stats),
@@ -471,6 +472,135 @@ app.get('/api/users/:id', auth, (req, res) => {
   res.json({ user: publicView(target), adminView: false });
 });
 
+/* ================= 好友 ================= */
+app.get('/api/friends', auth, (req, res) => {
+  const me = req.user;
+  const friends = (me.friends || []).map(id => db.users.find(u => u.id === id)).filter(Boolean).map(publicView);
+  const requests = (me.friendRequests || []).map(r => {
+    const u = db.users.find(x => x.id === r.from);
+    return u ? { from: publicView(u), time: r.time } : null;
+  }).filter(Boolean).sort((a, b) => b.time - a.time);
+  res.json({ friends, requests });
+});
+
+app.post('/api/friends/request', auth, (req, res) => {
+  const me = req.user;
+  const id = String((req.body || {}).id || '');
+  if (id === me.id) return res.status(400).json({ error: '不能添加自己' });
+  const target = db.users.find(u => u.id === id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  if ((me.friends || []).includes(id)) return res.status(400).json({ error: '你们已经是好友' });
+  target.friendRequests = target.friendRequests || [];
+  if (target.friendRequests.some(r => r.from === me.id)) return res.status(400).json({ error: '已发送过申请' });
+  target.friendRequests.push({ from: me.id, time: Date.now() });
+  saveDB();
+  res.json({ ok: true });
+});
+
+app.post('/api/friends/accept', auth, (req, res) => {
+  const me = req.user;
+  const id = String((req.body || {}).id || '');
+  const from = (me.friendRequests || []).find(r => r.from === id);
+  if (!from) return res.status(404).json({ error: '没有这条申请' });
+  const other = db.users.find(u => u.id === id);
+  if (!other) return res.status(404).json({ error: '用户不存在' });
+  me.friends = me.friends || []; other.friends = other.friends || [];
+  if (!me.friends.includes(id)) me.friends.push(id);
+  if (!other.friends.includes(me.id)) other.friends.push(me.id);
+  me.friendRequests = me.friendRequests.filter(r => r.from !== id);
+  saveDB();
+  res.json({ ok: true });
+});
+
+app.post('/api/friends/decline', auth, (req, res) => {
+  const id = String((req.body || {}).id || '');
+  req.user.friendRequests = (req.user.friendRequests || []).filter(r => r.from !== id);
+  saveDB();
+  res.json({ ok: true });
+});
+
+app.post('/api/friends/remove', auth, (req, res) => {
+  const me = req.user, id = String((req.body || {}).id || '');
+  me.friends = (me.friends || []).filter(x => x !== id);
+  const other = db.users.find(u => u.id === id);
+  if (other) other.friends = (other.friends || []).filter(x => x !== me.id);
+  saveDB();
+  res.json({ ok: true });
+});
+
+/* ================= 聊天 ================= */
+function pushMessage(m) {
+  db.messages.push(m);
+  if (db.messages.length > 500) db.messages = db.messages.slice(-500);
+  saveDB();
+}
+
+app.get('/api/chat/global', auth, (req, res) => {
+  const after = Number(req.query.after) || 0;
+  const list = db.messages.filter(m => !m.to && m.time > after).slice(-100);
+  res.json({ list });
+});
+
+app.post('/api/chat/global', auth, (req, res) => {
+  if (req.user.muted) return res.status(403).json({ error: '你已被禁言，无法发言' });
+  const text = String((req.body || {}).text || '').trim();
+  if (!text) return res.status(400).json({ error: '内容不能为空' });
+  if (text.length > 300) return res.status(400).json({ error: '最多 300 字' });
+  const m = {
+    id: crypto.randomBytes(6).toString('hex'),
+    from: req.user.id, name: req.user.nickname, avatar: req.user.avatar || '🎮',
+    text, time: Date.now()
+  };
+  pushMessage(m);
+  res.json({ ok: true, message: m });
+});
+
+app.get('/api/chat/dm/:id', auth, (req, res) => {
+  const me = req.user.id, other = req.params.id;
+  if (!(me.friends || []).includes(other) && me !== other) {
+    return res.status(403).json({ error: '只能和好友私聊' });
+  }
+  const after = Number(req.query.after) || 0;
+  const list = db.messages.filter(m => {
+    if (!m.to) return false;
+    const pair = (m.from === me && m.to === other) || (m.from === other && m.to === me);
+    return pair && m.time > after;
+  }).slice(-100);
+  res.json({ list });
+});
+
+app.post('/api/chat/dm/:id', auth, (req, res) => {
+  const me = req.user;
+  const other = db.users.find(u => u.id === req.params.id);
+  if (!other) return res.status(404).json({ error: '用户不存在' });
+  if (!(me.friends || []).includes(other.id)) return res.status(403).json({ error: '只能和好友私聊' });
+  if (me.muted) return res.status(403).json({ error: '你已被禁言，无法发言' });
+  const text = String((req.body || {}).text || '').trim();
+  if (!text) return res.status(400).json({ error: '内容不能为空' });
+  if (text.length > 300) return res.status(400).json({ error: '最多 300 字' });
+  const m = {
+    id: crypto.randomBytes(6).toString('hex'),
+    from: me.id, to: other.id, name: me.nickname, avatar: me.avatar || '🎮',
+    text, time: Date.now()
+  };
+  pushMessage(m);
+  res.json({ ok: true, message: m });
+});
+
+/* ================= 作者专属：提拔管理员 ================= */
+app.post('/api/author/users/:id/role', auth, (req, res) => {
+  if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return res.status(403).json({ error: '只有作者可以提拔管理员' });
+  }
+  const target = db.users.find(u => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  const makeAdmin = !!(req.body || {}).isAdmin;
+  target.isAdmin = makeAdmin;
+  if (makeAdmin && (!Array.isArray(target.tags) || !target.tags.length)) target.tags = ['管理员'];
+  saveDB();
+  res.json({ ok: true, isAdmin: target.isAdmin });
+});
+
 /* ================= 管理员后台 ================= */
 app.get('/api/admin/users', auth, adminOnly, (req, res) => {
   const list = db.users.map(meView).sort((a, b) => {
@@ -497,6 +627,17 @@ app.post('/api/admin/users/:id/unban', auth, adminOnly, (req, res) => {
   target.banReason = '';
   saveDB();
   res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:id/mute', auth, adminOnly, (req, res) => {
+  const target = db.users.find(u => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  if (String(target.email || '').toLowerCase() === ADMIN_EMAIL) {
+    return res.status(400).json({ error: '无法禁言作者' });
+  }
+  target.muted = !!(req.body || {}).muted;
+  saveDB();
+  res.json({ ok: true, muted: target.muted });
 });
 
 app.post('/api/admin/users/:id/warn', auth, adminOnly, (req, res) => {
@@ -535,8 +676,19 @@ app.use((err, req, res, next) => {
 /* ================= 启动 ================= */
 (async () => {
   await loadDB();
-  ['users', 'announcements'].forEach(k => { if (!Array.isArray(db[k])) db[k] = []; });
+  ['users', 'announcements', 'messages'].forEach(k => { if (!Array.isArray(db[k])) db[k] = []; });
   ['codes', 'adminCodes'].forEach(k => { if (!db[k] || typeof db[k] !== 'object') db[k] = {}; });
+  db.users.forEach(u => {
+    if (!Array.isArray(u.friends)) u.friends = [];
+    if (!Array.isArray(u.friendRequests)) u.friendRequests = [];
+    if (typeof u.muted !== 'boolean') u.muted = false;
+  });
+  if (!Array.isArray(db.messages)) db.messages = [];
+  db.users.forEach(u => {
+    if (!Array.isArray(u.friends)) u.friends = [];
+    if (!Array.isArray(u.friendRequests)) u.friendRequests = [];
+    if (typeof u.muted !== 'boolean') u.muted = false;
+  });
   ensureAdmin();
   app.listen(PORT, () => {
   console.log('');
