@@ -38,9 +38,9 @@
 
   .glass{
     position:relative;
-    background:var(--glass-bg);
-    backdrop-filter:blur(28px) saturate(180%);
-    -webkit-backdrop-filter:blur(28px) saturate(180%);
+    background:linear-gradient(155deg,rgba(255,255,255,var(--ga,.13)),rgba(255,255,255,calc(var(--ga,.13) * 0.27)) 42%,rgba(255,255,255,calc(var(--ga,.13) * 0.58)));
+    backdrop-filter:blur(var(--blur,28px)) saturate(180%);
+    -webkit-backdrop-filter:blur(var(--blur,28px)) saturate(180%);
     border:1px solid var(--glass-br);
     border-radius:24px;
     box-shadow:
@@ -341,9 +341,9 @@
 
   .dock{
     position:fixed;left:50%;transform:translateX(-50%);bottom:16px;
-    background:linear-gradient(165deg,rgba(255,255,255,.012),rgba(255,255,255,.004) 45%,rgba(150,200,255,.012));
-    backdrop-filter:blur(10px) saturate(180%) brightness(1.05);
-    -webkit-backdrop-filter:blur(10px) saturate(180%) brightness(1.05);
+    background:linear-gradient(165deg,rgba(255,255,255,calc(var(--ga,.13) * .09)),rgba(255,255,255,.004) 45%,rgba(150,200,255,calc(var(--ga,.13) * .09)));
+    backdrop-filter:blur(var(--blur,28px)) saturate(180%) brightness(1.05);
+    -webkit-backdrop-filter:blur(var(--blur,28px)) saturate(180%) brightness(1.05);
     border:1px solid rgba(255,255,255,.12);
     border-radius:32px;
     box-shadow:
@@ -532,7 +532,10 @@
         <div class="brand-mark sm">N</div>
         <div class="top-name" id="topName">Nova</div>
       </div>
-      <button class="avatar-btn" id="topAvatar" title="个人信息">🎮</button>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="avatar-btn" id="topSettings" title="设置">⚙️</button>
+        <button class="avatar-btn" id="topAvatar" title="个人信息">🎮</button>
+      </div>
     </header>
 
     <main id="pageHost"></main>
@@ -683,6 +686,173 @@
       $('regAgree').checked = true;
       closeModal();
       toast('已同意用户协议', 'ok');
+    });
+  }
+
+
+  /* ================= 偏好设置 / 主题 / 音效 ================= */
+  const THEMES = {
+    default: { name: '原版', acc: '#5b8cff', acc2: '#22d3ee', bg: 'radial-gradient(120% 90% at 20% 0%,#101a33 0%,#05070e 55%),#05070e' },
+    red:     { name: '红',   acc: '#ff5c7a', acc2: '#ff9a76', bg: 'radial-gradient(120% 90% at 20% 0%,#2a0d15 0%,#05070e 55%),#05070e' },
+    yellow:  { name: '黄',   acc: '#ffd479', acc2: '#ffa93c', bg: 'radial-gradient(120% 90% at 20% 0%,#2a2109 0%,#05070e 55%),#05070e' },
+    green:   { name: '绿',   acc: '#34d399', acc2: '#22d3ee', bg: 'radial-gradient(120% 90% at 20% 0%,#0a2620 0%,#05070e 55%),#05070e' },
+    pink:    { name: '粉',   acc: '#ff8fd0', acc2: '#c084fc', bg: 'radial-gradient(120% 90% at 20% 0%,#2a0f22 0%,#05070e 55%),#05070e' },
+    blue:    { name: '蓝',   acc: '#5b8cff', acc2: '#38bdf8', bg: 'radial-gradient(120% 90% at 20% 0%,#0b1c3a 0%,#04060c 55%),#04060c' },
+    white:   { name: '白',   acc: '#e8eefc', acc2: '#c7d6f5', bg: 'radial-gradient(120% 90% at 20% 0%,#1a1e26 0%,#05070e 55%),#05070e' },
+    black:   { name: '黑',   acc: '#9aa4b8', acc2: '#6b7688', bg: '#000000' },
+  };
+  const prefs = Object.assign({ theme: 'default', sound: true, blur: 28, alpha: 0.13 },
+    JSON.parse(localStorage.getItem('nova_prefs') || '{}'));
+
+  function savePrefs() { localStorage.setItem('nova_prefs', JSON.stringify(prefs)); }
+
+  function applyPrefs() {
+    const t = THEMES[prefs.theme] || THEMES.default;
+    const root = document.documentElement;
+    root.style.setProperty('--acc', t.acc);
+    root.style.setProperty('--acc2', t.acc2);
+    root.style.setProperty('--blur', prefs.blur + 'px');
+    const a = Number(prefs.alpha) || 0.13;
+    root.style.setProperty('--ga', a.toFixed(3));
+    document.body.style.background = t.bg;
+    document.body.style.backgroundAttachment = 'fixed';
+  }
+  applyPrefs();
+
+  let audioCtx = null;
+  function playClick() {
+    if (!prefs.sound) return;
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.value = 880;
+      g.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.06, audioCtx.currentTime + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.08);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + 0.09);
+    } catch (e) {}
+  }
+  document.addEventListener('click', e => {
+    if (e.target.closest('button')) playClick();
+  }, true);
+
+  const isImgAvatar = a => typeof a === 'string' && a.startsWith('data:image');
+  function avatarHtml(a) {
+    return isImgAvatar(a)
+      ? `<img src="${a}" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block">`
+      : esc(a || '🎮');
+  }
+
+  async function uploadAvatarFile(file) {
+    if (!file) return;
+    if (!/^image\//.test(file.type)) return toast('请选择图片文件', 'bad');
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = async () => {
+      const size = 160;
+      const canvas = document.createElement('canvas');
+      canvas.width = size; canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const s = Math.min(img.width, img.height);
+      ctx.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
+      URL.revokeObjectURL(url);
+      const data = canvas.toDataURL('image/jpeg', 0.82);
+      try {
+        const d = await api('/api/me/avatar-custom', { method: 'POST', body: { data } });
+        state.me = d.user;
+        renderTop(); renderProfile();
+        toast('头像已更新', 'ok');
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+    img.onerror = () => toast('图片读取失败', 'bad');
+    img.src = url;
+  }
+
+  function openSettings() {
+    const t = THEMES[prefs.theme] || THEMES.default;
+    openModal(`
+      <h3>设置</h3>
+      <p class="modal-sub">修改后立即生效，自动保存在本机</p>
+      <div class="modal-body">
+        <div class="glass panel" style="padding:16px">
+          <div class="panel-title">头像</div>
+          <div style="display:flex;align-items:center;gap:14px;margin-top:10px">
+            <div class="avatar-lg" id="setAvatar">${avatarHtml(state.me.avatar)}</div>
+            <div style="display:flex;flex-direction:column;gap:8px">
+              <button class="btn sm" id="pickAvatar">从相册选择</button>
+              <div class="hint" style="margin:0">建议方形图片，会自动裁剪</div>
+            </div>
+          </div>
+          <input type="file" id="avatarFile" accept="image/*" style="display:none">
+        </div>
+
+        <div class="glass panel" style="padding:16px">
+          <div class="panel-title">个人简介</div>
+          <textarea id="bioInput" maxlength="80" placeholder="介绍一下自己（最多 80 字）">${esc(state.me.bio || '')}</textarea>
+          <button class="btn sm" id="bioSave" style="align-self:flex-end">保存简介</button>
+        </div>
+
+        <div class="glass panel" style="padding:16px">
+          <div class="panel-title">页面颜色</div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">
+            ${Object.entries(THEMES).map(([k, v]) => `
+              <button data-theme="${k}" title="${v.name}"
+                style="width:34px;height:34px;border-radius:50%;cursor:pointer;
+                       border:2px solid ${prefs.theme === k ? '#fff' : 'rgba(255,255,255,.2)'};
+                       background:linear-gradient(140deg,${v.acc},${v.acc2})"></button>`).join('')}
+          </div>
+          <div class="hint" style="margin-top:8px">当前：${t.name}</div>
+        </div>
+
+        <div class="glass panel" style="padding:16px">
+          <div class="switch-row">
+            <div><div class="row-title">点击音效</div><div class="row-desc">按钮点击时的轻微提示音</div></div>
+            <button class="switch ${prefs.sound ? 'on' : ''}" id="soundSwitch"></button>
+          </div>
+        </div>
+
+        <div class="glass panel" style="padding:16px">
+          <div class="panel-title">玻璃效果</div>
+          <div class="row" style="margin-top:12px"><span>模糊</span><span id="blurVal">${prefs.blur}px</span></div>
+          <input type="range" id="blurRange" min="0" max="40" value="${prefs.blur}" style="width:100%;margin:6px 0 14px">
+          <div class="row"><span>透明度</span><span id="alphaVal">${Math.round(prefs.alpha * 100)}%</span></div>
+          <input type="range" id="alphaRange" min="2" max="40" value="${Math.round(prefs.alpha * 100)}" style="width:100%;margin-top:6px">
+        </div>
+      </div>
+      <div class="modal-actions"><button class="btn" data-close>完成</button></div>
+    `);
+
+    $('pickAvatar').addEventListener('click', () => $('avatarFile').click());
+    $('avatarFile').addEventListener('change', e => uploadAvatarFile(e.target.files[0]));
+
+    $('bioSave').addEventListener('click', async () => {
+      try {
+        const d = await api('/api/me/bio', { method: 'POST', body: { bio: $('bioInput').value } });
+        state.me = d.user; renderProfile();
+        toast('简介已保存', 'ok');
+      } catch (e) { toast(e.message, 'bad'); }
+    });
+
+    document.querySelectorAll('[data-theme]').forEach(b => b.addEventListener('click', () => {
+      prefs.theme = b.dataset.theme; savePrefs(); applyPrefs(); openSettings();
+    }));
+
+    $('soundSwitch').addEventListener('click', () => {
+      prefs.sound = !prefs.sound; savePrefs();
+      $('soundSwitch').classList.toggle('on', prefs.sound);
+      toast(prefs.sound ? '音效已开启' : '音效已关闭', 'ok');
+    });
+
+    $('blurRange').addEventListener('input', e => {
+      prefs.blur = Number(e.target.value); savePrefs(); applyPrefs();
+      $('blurVal').textContent = prefs.blur + 'px';
+    });
+    $('alphaRange').addEventListener('input', e => {
+      prefs.alpha = Number(e.target.value) / 100; savePrefs(); applyPrefs();
+      $('alphaVal').textContent = e.target.value + '%';
     });
   }
 
@@ -880,7 +1050,7 @@
     $('topName').innerHTML = (me.isAdmin
       ? '<span class="gold-text">' + esc(me.nickname) + '</span>'
       : esc(me.nickname));
-    $('topAvatar').textContent = me.avatar || '🎮';
+    $('topAvatar').innerHTML = avatarHtml(me.avatar);
   }
 
   function renderPage(page) {
@@ -909,6 +1079,7 @@
   });
 
   $('topAvatar').addEventListener('click', () => renderPage('profile'));
+  $('topSettings').addEventListener('click', openSettings);
 
   /* ---------- 主页 ---------- */
   function renderHome() {
@@ -919,10 +1090,11 @@
 
       <div class="glass hero-card">
         <div class="hero-top">
-          <div class="hero-avatar">${esc(me.avatar)}</div>
+          <div class="hero-avatar">${avatarHtml(me.avatar)}</div>
           <div style="min-width:0">
             <div class="hero-name">${nameHtml(me)}${tagsHtml(me.tags, me.isAdmin)}</div>
             <div class="hero-id">ID · ${groupId(me.id)}</div>
+            ${me.bio ? `<div style="font-size:12.5px;color:#b9c6e2;margin-top:6px;line-height:1.6">${esc(me.bio)}</div>` : ''}
           </div>
         </div>
         <div class="kd-block">
@@ -1110,7 +1282,7 @@
 
       <div class="glass panel">
         <div class="profile-head">
-          <button class="avatar-lg" id="avatarBtn">${esc(me.avatar)}</button>
+          <button class="avatar-lg" id="avatarBtn">${avatarHtml(me.avatar)}</button>
           <div style="min-width:0">
             <div class="profile-name">${nameHtml(me)}</div>
             <div class="tags">${tagsHtml(me.tags, me.isAdmin)}</div>
@@ -1294,7 +1466,7 @@
     box.innerHTML = list.map(u => `
       <div class="glass user-item" data-open="${esc(u.id)}" style="cursor:pointer">
         <div class="user-left">
-          <div class="user-avatar">${esc(u.avatar)}</div>
+          <div class="user-avatar">${avatarHtml(u.avatar)}</div>
           <div style="min-width:0">
             <div class="user-name">${u.isAdmin ? '<span class="gold-text">' + esc(u.nickname) + '</span>' : esc(u.nickname)}${tagsHtml(u.tags, u.isAdmin)}</div>
             <div class="user-acc">ID ${String(u.id).slice(0, 8)}… · K/D ${u.kd}</div>
@@ -1320,7 +1492,7 @@
         <div class="modal-body">
           <div class="glass panel" style="padding:16px">
             <div class="profile-head">
-              <div class="avatar-lg" style="cursor:default">${esc(u.avatar)}</div>
+              <div class="avatar-lg" style="cursor:default">${avatarHtml(u.avatar)}</div>
               <div>
                 <div class="profile-name">${u.isAdmin ? '<span class="gold-text">' + esc(u.nickname) + '</span>' : esc(u.nickname)}</div>
                 <div class="tags">${tagsHtml(u.tags, u.isAdmin)}</div>
@@ -1466,7 +1638,7 @@
     const reqHtml = d.requests.length ? d.requests.map(r => `
       <div class="glass user-item">
         <div class="user-left">
-          <div class="user-avatar">${esc(r.from.avatar)}</div>
+          <div class="user-avatar">${avatarHtml(r.from.avatar)}</div>
           <div><div class="user-name">${esc(r.from.nickname)}</div>
             <div class="user-acc">请求加你为好友</div></div>
         </div>
@@ -1479,12 +1651,14 @@
     const friendHtml = d.friends.length ? d.friends.map(f => `
       <div class="glass user-item">
         <div class="user-left">
-          <div class="user-avatar">${esc(f.avatar)}</div>
+          <div class="user-avatar">${avatarHtml(f.avatar)}</div>
           <div><div class="user-name">${esc(f.nickname)}</div>
             <div class="user-acc">K/D ${f.kd}</div></div>
         </div>
         <div class="user-actions">
           <button class="mini" data-dm="${esc(f.id)}">私聊</button>
+          <button class="mini red" data-block="${esc(f.id)}">拉黑</button>
+          <button class="mini red" data-unfriend="${esc(f.id)}">删除</button>
         </div>
       </div>`).join('') : '<div class="empty">还没有好友，去「找玩家」加一个</div>';
 
@@ -1495,7 +1669,17 @@
       </div>
       ${reqHtml ? `<div class="panel-title" style="padding:4px">待处理申请</div><div class="list">${reqHtml}</div>` : ''}
       <div class="panel-title" style="padding:4px">我的好友（${d.friends.length}）</div>
-      <div class="list">${friendHtml}</div>`;
+      <div class="list">${friendHtml}</div>
+      ${(d.blocked && d.blocked.length) ? `
+        <div class="panel-title" style="padding:4px">黑名单（${d.blocked.length}）</div>
+        <div class="list">${d.blocked.map(bk => `
+          <div class="glass user-item">
+            <div class="user-left">
+              <div class="user-avatar">${avatarHtml(bk.avatar)}</div>
+              <div><div class="user-name">${esc(bk.nickname)}</div><div class="user-acc">已拉黑</div></div>
+            </div>
+            <div class="user-actions"><button class="mini green" data-unblock="${esc(bk.id)}">解除拉黑</button></div>
+          </div>`).join('')}</div>` : ''}`;
 
     $('chatBody').querySelectorAll('[data-acc]').forEach(b => b.addEventListener('click', async () => {
       try { await api('/api/friends/accept', { method: 'POST', body: { id: b.dataset.acc } }); toast('已添加好友', 'ok'); paintFriends(); }
@@ -1506,6 +1690,20 @@
       catch (e) { toast(e.message, 'bad'); }
     }));
     $('chatBody').querySelectorAll('[data-dm]').forEach(b => b.addEventListener('click', () => openDM(b.dataset.dm)));
+    $('chatBody').querySelectorAll('[data-unfriend]').forEach(b => b.addEventListener('click', async () => {
+      if (!confirm('删除该好友？聊天记录仍保留，但不能再私聊')) return;
+      try { await api('/api/friends/remove', { method: 'POST', body: { id: b.dataset.unfriend } }); toast('已删除好友', 'ok'); paintFriends(); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
+    $('chatBody').querySelectorAll('[data-block]').forEach(b => b.addEventListener('click', async () => {
+      if (!confirm('拉黑后对方无法再向你发消息、加好友')) return;
+      try { await api('/api/friends/block', { method: 'POST', body: { id: b.dataset.block } }); toast('已拉黑', 'ok'); paintFriends(); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
+    $('chatBody').querySelectorAll('[data-unblock]').forEach(b => b.addEventListener('click', async () => {
+      try { await api('/api/friends/unblock', { method: 'POST', body: { id: b.dataset.unblock } }); toast('已解除拉黑', 'ok'); paintFriends(); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
   }
 
   let dmTimer = null;
@@ -1573,7 +1771,7 @@
     const items = users.map(u => `
       <div class="glass user-item">
         <div class="user-left">
-          <div class="user-avatar">${esc(u.avatar)}</div>
+          <div class="user-avatar">${avatarHtml(u.avatar)}</div>
           <div style="min-width:0">
             <div class="user-name">
               ${u.isAdmin ? '<span class="gold-text">' + esc(u.nickname) + '</span>' : esc(u.nickname)}
@@ -1619,7 +1817,7 @@
         <div class="modal-body">
           <div class="glass panel" style="padding:16px">
             <div class="profile-head">
-              <div class="avatar-lg" style="cursor:default">${esc(u.avatar)}</div>
+              <div class="avatar-lg" style="cursor:default">${avatarHtml(u.avatar)}</div>
               <div>
                 <div class="profile-name">
                   ${u.isAdmin ? '<span class="gold-text">' + esc(u.nickname) + '</span>' : esc(u.nickname)}
