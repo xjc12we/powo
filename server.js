@@ -143,7 +143,7 @@ function meView(u) {
     nickname: u.nickname,
     avatar: u.avatar || '🎮',
     isAdmin,
-    tags: Array.isArray(u.tags) ? u.tags : [],
+    tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
     hidden: !!u.hidden,
     banned: !!u.banned,
     muted: !!u.muted,
@@ -163,7 +163,9 @@ function publicView(u) {
   const stats = normalizeStats(u.stats);
   return {
     id: u.id, nickname: u.nickname, avatar: u.avatar || '🎮',
-    isAdmin: !!u.isAdmin, tags: u.tags || [], hidden: false, stats, kd: kdOf(stats)
+    isAdmin: !!u.isAdmin,
+    tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
+    hidden: false, stats, kd: kdOf(stats)
   };
 }
 
@@ -605,7 +607,12 @@ app.post('/api/author/users/:id/role', auth, (req, res) => {
   if (!target) return res.status(404).json({ error: '用户不存在' });
   const makeAdmin = !!(req.body || {}).isAdmin;
   target.isAdmin = makeAdmin;
-  if (makeAdmin && (!Array.isArray(target.tags) || !target.tags.length)) target.tags = ['管理员'];
+  target.tags = Array.isArray(target.tags) ? target.tags : [];
+  if (makeAdmin) {
+    if (!target.tags.includes('管理员')) target.tags.push('管理员');
+  } else {
+    target.tags = target.tags.filter(t => t !== '管理员' && t !== '作者');
+  }
   saveDB();
   res.json({ ok: true, isAdmin: target.isAdmin });
 });
@@ -691,12 +698,18 @@ app.use((err, req, res, next) => {
     if (!Array.isArray(u.friends)) u.friends = [];
     if (!Array.isArray(u.friendRequests)) u.friendRequests = [];
     if (typeof u.muted !== 'boolean') u.muted = false;
+    if (!u.isAdmin && Array.isArray(u.tags)) {
+      u.tags = u.tags.filter(t => t !== '管理员' && t !== '作者');
+    }
   });
   if (!Array.isArray(db.messages)) db.messages = [];
   db.users.forEach(u => {
     if (!Array.isArray(u.friends)) u.friends = [];
     if (!Array.isArray(u.friendRequests)) u.friendRequests = [];
     if (typeof u.muted !== 'boolean') u.muted = false;
+    if (!u.isAdmin && Array.isArray(u.tags)) {
+      u.tags = u.tags.filter(t => t !== '管理员' && t !== '作者');
+    }
   });
   ensureAdmin();
   app.listen(PORT, () => {
