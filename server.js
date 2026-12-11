@@ -50,7 +50,7 @@ function rateLimit(req, res, next) {
 }
 
 /* ================= 数据层 ================= */
-const EMPTY_DB = { users: [], announcements: [], codes: {}, adminCodes: {} };
+const EMPTY_DB = { users: [], announcements: [], feedback: [], codes: {}, adminCodes: {} };
 let db = JSON.parse(JSON.stringify(EMPTY_DB));
 
 async function loadDB() {
@@ -356,6 +356,49 @@ app.post('/api/login', rateLimit, (req, res) => {
 
   const token = createSession(user.id);
   res.json({ token, user: meView(user) });
+});
+
+/* 忘记密码：发送验证码 */
+app.post('/api/forgot/send', rateLimit, async (req, res) => {
+  const email = String((req.body || {}).email || '').trim();
+  const user = db.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
+  if (!user) return res.status(404).json({ error: '该邮箱未注册' });
+  try {
+    const r = await fetch(OTP_URL + '/send_code', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码发送失败' });
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(502).json({ error: '验证码服务暂时不可用' });
+  }
+});
+
+/* 忘记密码：用验证码重置 */
+app.post('/api/forgot/reset', rateLimit, async (req, res) => {
+  const b = req.body || {};
+  const email = String(b.email || '').trim();
+  const code = String(b.code || '').trim();
+  const password = String(b.password || '');
+  const user = db.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
+  if (!user) return res.status(404).json({ error: '该邮箱未注册' });
+  if (password.length < 6 || password.length > 20) return res.status(400).json({ error: '密码长度需为 6-20 位' });
+  try {
+    const r = await fetch(OTP_URL + '/verify_code', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, code })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码不正确' });
+  } catch (e) {
+    return res.status(502).json({ error: '验证码服务暂时不可用' });
+  }
+  const { salt, hash } = hashPassword(password);
+  user.salt = salt; user.hash = hash;
+  saveDB();
+  res.json({ ok: true });
 });
 
 /* 退出 */
@@ -673,6 +716,16 @@ app.delete('/api/chat/global/:id', auth, adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
+app.delete('/api/chat/messages/:id', auth, (req, res) => {
+  const m = db.messages.find(x => x.id === req.params.id);
+  if (!m) return res.status(404).json({ error: '消息不存在' });
+  if (m.from !== req.user.id) return res.status(403).json({ error: '只能撤回自己的消息' });
+  if (Date.now() - m.time > 60000) return res.status(403).json({ error: '超过 1 分钟，无法撤回' });
+  db.messages = db.messages.filter(x => x.id !== m.id);
+  saveDB();
+  res.json({ ok: true });
+});
+
 app.get('/api/chat/dm/:id', auth, (req, res) => {
   const me = req.user, myId = me.id, other = req.params.id;
   const peer0 = db.users.find(u => u.id === other);
@@ -710,6 +763,55 @@ app.post('/api/chat/dm/:id', auth, (req, res) => {
   };
   pushMessage(m);
   res.json({ ok: true, message: m });
+});
+
+/* ================= 反馈 ================= */
+app.post('/api/feedback', auth, (req, res) => {
+  const text = String((req.body || {}).text || '').trim();
+  const contact = String((req.body || {}).contact || '').trim();
+  if (!text) return res.status(400).json({ error: '反馈内容不能为空' });
+  if (text.length > 500) return res.status(400).json({ error: '反馈最多 500 字' });
+  const item = {
+    id: crypto.randomBytes(8).toString('hex'),
+    from: req.user.id, fromName: req.user.nickname,
+    contact: contact.slice(0, 80),
+    text, time: Date.now(), status: 'pending', reply: '', replyTime: 0
+  };
+  db.feedback.push(item);
+  saveDB();
+  res.json({ ok: true, item });
+});
+
+app.get('/api/feedback/mine', auth, (req, res) => {
+  const list = db.feedback.filter(f => f.from === req.user.id).sort((a, b) => b.time - a.time);
+  res.json({ list });
+});
+
+app.get('/api/feedback/inbox', auth, (req, res) => {
+  if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return res.status(403).json({ error: '只有作者可以查看反馈收件箱' });
+  }
+  const list = db.feedback.slice().sort((a, b) => {
+    if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+    return b.time - a.time;
+  });
+  res.json({ list, pending: list.filter(f => f.status === 'pending').length });
+});
+
+app.post('/api/feedback/:id/reply', auth, (req, res) => {
+  if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return res.status(403).json({ error: '只有作者可以处理反馈' });
+  }
+  const item = db.feedback.find(f => f.id === req.params.id);
+  if (!item) return res.status(404).json({ error: '反馈不存在' });
+  const reply = String((req.body || {}).reply || '').trim();
+  if (!reply) return res.status(400).json({ error: '请填写回复内容' });
+  if (reply.length > 500) return res.status(400).json({ error: '回复最多 500 字' });
+  item.status = 'done';
+  item.reply = reply;
+  item.replyTime = Date.now();
+  saveDB();
+  res.json({ ok: true, item });
 });
 
 /* ================= 作者专属：提拔管理员 ================= */
@@ -806,7 +908,7 @@ app.use((err, req, res, next) => {
 /* ================= 启动 ================= */
 (async () => {
   await loadDB();
-  ['users', 'announcements', 'messages'].forEach(k => { if (!Array.isArray(db[k])) db[k] = []; });
+  ['users', 'announcements', 'messages', 'feedback'].forEach(k => { if (!Array.isArray(db[k])) db[k] = []; });
   ['codes', 'adminCodes'].forEach(k => { if (!db[k] || typeof db[k] !== 'object') db[k] = {}; });
   db.users.forEach(u => {
     if (!Array.isArray(u.friends)) u.friends = [];
@@ -819,6 +921,7 @@ app.use((err, req, res, next) => {
     }
   });
   if (!Array.isArray(db.messages)) db.messages = [];
+  if (!Array.isArray(db.feedback)) db.feedback = [];
   db.users.forEach(u => {
     if (!Array.isArray(u.friends)) u.friends = [];
     if (!Array.isArray(u.friendRequests)) u.friendRequests = [];
