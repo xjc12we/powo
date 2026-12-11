@@ -785,7 +785,7 @@ app.post('/api/groups', auth, (req, res) => {
 
 app.get('/api/groups', auth, (req, res) => {
   const list = db.groups.map(g => ({
-    id: g.id, name: g.name, ownerName: (db.users.find(u => u.id === g.ownerId) || {}).nickname || '未知',
+    id: g.id, name: g.name, avatar: g.avatar || '', ownerName: (db.users.find(u => u.id === g.ownerId) || {}).nickname || '未知',
     members: (g.members || []).length, muteAll: !!g.muteAll, createdAt: g.createdAt,
     joined: (g.members || []).includes(req.user.id)
   }));
@@ -838,11 +838,25 @@ app.get('/api/groups/:id', auth, (req, res) => {
   const members = (g.members || []).map(id => db.users.find(u => u.id === id)).filter(Boolean).map(publicView);
   res.json({
     group: {
-      id: g.id, name: g.name, ownerId: g.ownerId, admins: g.admins || [],
+      id: g.id, name: g.name, avatar: g.avatar || '', ownerId: g.ownerId, admins: g.admins || [],
       announcement: g.announcement || '', muteAll: !!g.muteAll,
       members, joinNotice: g.joinNotice || ''
     }
   });
+});
+
+app.post('/api/groups/:id/avatar', auth, (req, res) => {
+  const g = db.groups.find(x => x.id === req.params.id);
+  if (!g) return res.status(404).json({ error: '群聊不存在' });
+  if (!groupAdmin(g, req.user)) return res.status(403).json({ error: '只有群主或管理员可以修改群头像' });
+  const data = String((req.body || {}).data || '');
+  if (!/^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i.test(data)) {
+    return res.status(400).json({ error: '图片格式不支持' });
+  }
+  if (data.length > 200000) return res.status(400).json({ error: '图片太大，请小于 150KB' });
+  g.avatar = data;
+  saveDB();
+  res.json({ ok: true });
 });
 
 app.post('/api/groups/:id/announcement', auth, (req, res) => {
@@ -925,7 +939,7 @@ app.post('/api/groups/:id/messages', auth, (req, res) => {
 app.get('/api/author/groups', auth, (req, res) => {
   if (!isAuthor(req.user)) return res.status(403).json({ error: '只有作者可以管理所有群聊' });
   const list = db.groups.map(g => ({
-    id: g.id, name: g.name,
+    id: g.id, name: g.name, avatar: g.avatar || '',
     ownerName: (db.users.find(u => u.id === g.ownerId) || {}).nickname || '未知',
     members: (g.members || []).length, muteAll: !!g.muteAll,
     announcement: g.announcement || '', createdAt: g.createdAt,
