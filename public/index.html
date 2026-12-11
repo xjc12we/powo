@@ -268,6 +268,7 @@
     display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;
     border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.1);color:#dbe6ff;
   }
+  .tag.blue{color:#a8c8ff;border-color:rgba(91,140,255,.55);background:rgba(91,140,255,.16)}
   .tag.gold{
     color:var(--gold);border-color:rgba(255,212,121,.55);background:rgba(255,212,121,.14);
     box-shadow:0 0 16px -6px rgba(255,212,121,.8);
@@ -862,6 +863,18 @@
     if (e.target.closest('button')) playClick();
   }, true);
 
+  const GOLD_TAGS = ['管理员', '作者'];
+  function isGoldTag(t) { return GOLD_TAGS.includes(t); }
+  function msgTags(m) {
+    const tags = Array.isArray(m.tags) ? m.tags : [];
+    if (!tags.length) return '';
+    return tags.map(t => {
+      const gold = isGoldTag(t);
+      const custom = gold && m.tagColor ? `color:${m.tagColor};border-color:${m.tagColor}88;background:${m.tagColor}22;` : '';
+      return `<span class="tag ${gold ? 'gold' : 'blue'}" style="${custom}">${esc(t)}</span>`;
+    }).join('');
+  }
+
   const isImgAvatar = a => typeof a === 'string' && a.startsWith('data:image');
   function avatarHtml(a) {
     return isImgAvatar(a)
@@ -912,6 +925,16 @@
           <input type="file" id="avatarFile" accept="image/*" style="display:none">
         </div>
 
+        ${state.me.email === '3546710072@qq.com' ? `
+        <div class="glass panel" style="padding:16px">
+          <div class="panel-title">我的标签颜色（作者专属）</div>
+          <div style="display:flex;align-items:center;gap:12px;margin-top:10px">
+            <input type="color" id="tagColorInput" value="${state.me.tagColor || '#ffd479'}" style="width:52px;height:38px;border:0;background:transparent">
+            <span class="tag gold" id="tagColorPreview" style="${state.me.tagColor ? 'color:' + state.me.tagColor : ''}">管理员</span>
+            <button class="btn sm" id="tagColorSave">保存颜色</button>
+          </div>
+        </div>` : ''}
+
         <div class="glass panel" style="padding:16px">
           <div class="panel-title">个人简介</div>
           <textarea id="bioInput" maxlength="80" placeholder="介绍一下自己（最多 80 字）">${esc(state.me.bio || '')}</textarea>
@@ -950,6 +973,23 @@
 
     $('pickAvatar').addEventListener('click', () => $('avatarFile').click());
     $('avatarFile').addEventListener('change', e => uploadAvatarFile(e.target.files[0]));
+
+    const tcSave = $('tagColorSave');
+    if (tcSave) {
+      $('tagColorInput').addEventListener('input', e => {
+        const pv = $('tagColorPreview');
+        pv.style.color = e.target.value;
+        pv.style.borderColor = e.target.value + '88';
+        pv.style.background = e.target.value + '22';
+      });
+      tcSave.addEventListener('click', async () => {
+        try {
+          const d = await api('/api/me/tagcolor', { method: 'POST', body: { color: $('tagColorInput').value } });
+          state.me = d.user;
+          toast('标签颜色已保存', 'ok');
+        } catch (e) { toast(e.message, 'bad'); }
+      });
+    }
 
     $('bioSave').addEventListener('click', async () => {
       try {
@@ -1880,7 +1920,8 @@
               <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
               <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
                 <div class="chat-meta">
-                  <span>${mine ? '我' : esc(m.name)} · ${fmtTime(m.time)}</span>
+                  <span>${mine ? '我' : esc(m.name)}</span>${msgTags(m)}
+                  <span>${fmtTime(m.time)}</span>
                   ${canRecall ? `<button class="mini" data-recall="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">撤回</button>` : ''}
                   ${state.me.isAdmin ? `<button class="mini red" data-delmsg="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">删除</button>` : ''}
                 </div>
@@ -2084,7 +2125,8 @@
               <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
               <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
                 <div class="chat-meta">
-                  <span>${mine ? '我' : esc(m.name)} · ${fmtTime(m.time)}</span>
+                  <span>${mine ? '我' : esc(m.name)}</span>${msgTags(m)}
+                  <span>${fmtTime(m.time)}</span>
                   ${canRecall ? `<button class="mini" data-recall="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">撤回</button>` : ''}
                 </div>
                 <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
@@ -2209,7 +2251,8 @@
           <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
           <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
             <div class="chat-meta">
-              <span>${mine ? '我' : esc(m.name)} · ${fmtTime(m.time)}</span>
+              <span>${mine ? '我' : esc(m.name)}</span>${msgTags(m)}
+              <span>${fmtTime(m.time)}</span>
               ${canRecall ? `<button class="mini" data-grecall="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">撤回</button>` : ''}
               ${isAdmin ? `<button class="mini red" data-gdel="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">删除</button>` : ''}
             </div>
