@@ -442,7 +442,34 @@ app.post('/api/me/delete', auth, (req, res) => {
 
 /* 公告 */
 app.get('/api/announcements', auth, (req, res) => {
-  res.json({ list: db.announcements.slice().sort((a, b) => b.time - a.time) });
+  const myId = req.user.id;
+  const list = db.announcements.slice().sort((a, b) => b.time - a.time).map(a => ({
+    ...a,
+    ackCount: Array.isArray(a.acks) ? a.acks.length : 0,
+    acked: Array.isArray(a.acks) && a.acks.includes(myId)
+  }));
+  res.json({ list });
+});
+
+/* 开屏公告（未确认的最新一条） */
+app.get('/api/announcements/splash', auth, (req, res) => {
+  const myId = req.user.id;
+  const item = db.announcements
+    .filter(a => a.splash)
+    .sort((a, b) => b.time - a.time)
+    .find(a => !(Array.isArray(a.acks) && a.acks.includes(myId)));
+  if (!item) return res.json({ item: null });
+  res.json({ item: { ...item, ackCount: Array.isArray(item.acks) ? item.acks.length : 0 } });
+});
+
+/* 确认公告 */
+app.post('/api/announcements/:id/ack', auth, (req, res) => {
+  const a = db.announcements.find(x => x.id === req.params.id);
+  if (!a) return res.status(404).json({ error: '公告不存在' });
+  a.acks = Array.isArray(a.acks) ? a.acks : [];
+  if (!a.acks.includes(req.user.id)) a.acks.push(req.user.id);
+  saveDB();
+  res.json({ ok: true, ackCount: a.acks.length, acked: true });
 });
 
 app.post('/api/announcements', auth, adminOnly, (req, res) => {
@@ -455,6 +482,9 @@ app.post('/api/announcements', auth, adminOnly, (req, res) => {
   const item = {
     id: crypto.randomBytes(8).toString('hex'),
     title, content,
+    splash: !!(req.body || {}).splash,
+    requireAck: !!(req.body || {}).requireAck,
+    acks: [],
     authorId: req.user.id,
     authorName: req.user.nickname,
     authorIsAdmin: true,
