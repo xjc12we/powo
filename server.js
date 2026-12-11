@@ -553,6 +553,13 @@ app.post('/api/announcements', auth, adminOnly, (req, res) => {
 });
 
 app.delete('/api/announcements/:id', auth, adminOnly, (req, res) => {
+  const target = db.announcements.find(a => a.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '公告不存在' });
+  const authorUser = db.users.find(u => (u.email || '').toLowerCase() === ADMIN_EMAIL);
+  const authorId = authorUser ? authorUser.id : null;
+  if (target.authorId === authorId && req.user.id !== authorId) {
+    return res.status(403).json({ error: '作者发布的公告只有作者可以删除' });
+  }
   const before = db.announcements.length;
   db.announcements = db.announcements.filter(a => a.id !== req.params.id);
   if (db.announcements.length === before) return res.status(404).json({ error: '公告不存在' });
