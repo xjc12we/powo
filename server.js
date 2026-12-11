@@ -804,6 +804,24 @@ app.post('/api/groups/:id/join', auth, (req, res) => {
   res.json({ ok: true, notice: g.joinNotice });
 });
 
+app.post('/api/groups/:id/invite', auth, (req, res) => {
+  const g = db.groups.find(x => x.id === req.params.id);
+  if (!g) return res.status(404).json({ error: '群聊不存在' });
+  if (!groupAdmin(g, req.user)) return res.status(403).json({ error: '只有群主或管理员可以邀请' });
+  const id = String((req.body || {}).id || '');
+  const target = db.users.find(u => u.id === id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  if (!(req.user.friends || []).includes(id)) return res.status(400).json({ error: '只能邀请好友' });
+  g.members = Array.isArray(g.members) ? g.members : [];
+  if (!g.members.includes(id)) {
+    g.members.push(id);
+    g.joinNotice = `${target.nickname} 被 ${req.user.nickname} 邀请加入群聊`;
+    g.joinNoticeTime = Date.now();
+    saveDB();
+  }
+  res.json({ ok: true });
+});
+
 app.post('/api/groups/:id/leave', auth, (req, res) => {
   const g = db.groups.find(x => x.id === req.params.id);
   if (!g) return res.status(404).json({ error: '群聊不存在' });
