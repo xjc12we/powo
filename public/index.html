@@ -1647,16 +1647,22 @@
     if (!d.list.length) { toast('暂时没有反馈', 'ok'); return; }
     openModal(`
       <h3>反馈收件箱</h3>
-      <p class="modal-sub">待处理 ${d.pending} 条 · 回复后玩家会在「聊天 → 反馈」看到</p>
-      <div class="modal-body" style="max-height:56vh;overflow-y:auto">
+      <p class="modal-sub">待处理 ${d.pending} 条 · 回复后玩家在「聊天 → 反馈」看到</p>
+      <div class="modal-body" style="max-height:58vh;overflow-y:auto;gap:10px">
         ${d.list.map(f => `
-          <div class="glass panel" style="padding:14px">
-            <div class="row"><span>${esc(f.fromName)}</span><span style="font-size:11px;color:var(--muted)">${fmtTime(f.time)}</span></div>
-            ${f.contact ? `<div class="hint" style="margin:4px 0">联系方式：${esc(f.contact)}</div>` : ''}
-            <div class="item-body" style="font-size:13px;margin:8px 0">${esc(f.text)}</div>
+          <div style="border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:12px;background:rgba(255,255,255,.03)">
+            <div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)">
+              <span>${esc(f.fromName)}</span><span>${fmtTime(f.time)}</span>
+            </div>
+            ${f.contact ? `<div style="font-size:11px;color:var(--muted);margin-top:4px">联系方式：${esc(f.contact)}</div>` : ''}
+            <div style="font-size:13px;line-height:1.6;margin-top:8px;word-break:break-word">${esc(f.text)}</div>
             ${f.status === 'done'
-              ? `<div class="warn-box" style="background:rgba(52,211,153,.08);border-color:rgba(52,211,153,.3);color:#bff5df">已回复：${esc(f.reply)}</div>`
-              : `<textarea id="fr_${f.id}" maxlength="500" placeholder="写下回复…" style="min-height:64px"></textarea>
+              ? `<div style="margin-top:10px;padding:9px 11px;border-radius:11px;font-size:12.5px;line-height:1.6;
+                            background:rgba(52,211,153,.09);border:1px solid rgba(52,211,153,.28);color:#bff5df">
+                   <b>已回复：</b>${esc(f.reply)}
+                 </div>`
+              : `<textarea id="fr_${f.id}" maxlength="500" rows="2" placeholder="写下回复…"
+                          style="margin-top:10px;min-height:56px"></textarea>
                  <button class="btn sm" data-reply="${f.id}" style="align-self:flex-end;margin-top:8px">处理并回复</button>`}
           </div>`).join('')}
       </div>
@@ -1664,8 +1670,9 @@
     `);
     document.querySelectorAll('[data-reply]').forEach(b => b.addEventListener('click', async () => {
       const id = b.dataset.reply;
-      const reply = (document.getElementById('fr_' + id) || {}).value || '';
-      if (!reply.trim()) return toast('请填写回复', 'bad');
+      const ta = document.getElementById('fr_' + id);
+      const reply = ta ? ta.value.trim() : '';
+      if (!reply) return toast('请填写回复', 'bad');
       try {
         await api('/api/feedback/' + id + '/reply', { method: 'POST', body: { reply } });
         toast('已处理并回复玩家', 'ok');
@@ -2094,12 +2101,12 @@
     box.style.cssText = 'position:fixed;inset:0;z-index:95;background:#05070e;display:flex;flex-direction:column;padding:12px 12px 16px';
     box.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;padding:2px 0 10px">
+        <button class="mini" id="gBack" style="flex:0 0 auto;padding:8px 10px">←</button>
         <div style="flex:1;min-width:0">
-          <div style="font-size:16px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(g.name)}</div>
+          <div style="font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(g.name)}</div>
           <div style="font-size:11px;color:var(--muted)">${g.members.length} 人 · ${isOwner ? '群主' : (isAdmin ? '管理员' : '成员')}</div>
         </div>
-        ${isAdmin ? '<button class="mini" id="gManage">管理</button>' : ''}
-        <button class="mini" id="gBack">返回</button>
+        ${isAdmin ? '<button class="mini" id="gManage" style="flex:0 0 auto">管理</button>' : ''}
       </div>
       ${g.announcement ? `<div class="glass" style="padding:10px 12px;border-radius:14px;font-size:12.5px;color:#cfe0ff;margin-bottom:8px">📢 ${esc(g.announcement)}</div>` : ''}
       ${g.muteAll ? '<div class="hint" style="color:var(--warn,#ffd479);margin-bottom:6px">全员禁言中</div>' : ''}
@@ -2186,6 +2193,10 @@
             <button class="switch ${g.muteAll ? 'on' : ''}" id="gMuteSwitch"></button>
           </div>
         </div>
+        <div class="glass panel" style="padding:14px" id="inviteBox">
+          <div class="panel-title">邀请好友进群</div>
+          <div id="inviteList" class="hint" style="margin-top:8px">加载中…</div>
+        </div>
         <div class="glass panel" style="padding:14px">
           <div class="panel-title">成员（${g.members.length}）</div>
           <div class="list" style="margin-top:8px">
@@ -2204,6 +2215,24 @@
       </div>
       <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
     `);
+
+    api('/api/friends').then(d => {
+      const ids = new Set(g.members.map(m => m.id));
+      const cand = (d.friends || []).filter(f => !ids.has(f.id));
+      const box = $('inviteList');
+      if (!box) return;
+      if (!cand.length) { box.textContent = '没有可邀请的好友'; return; }
+      box.innerHTML = cand.map(f => `
+        <div style="display:flex;align-items:center;gap:10px;padding:6px 0">
+          <div class="user-avatar" style="width:30px;height:30px;font-size:14px">${avatarHtml(f.avatar)}</div>
+          <div style="flex:1;min-width:0;font-size:13px">${esc(f.nickname)}</div>
+          <button class="mini green" data-invite="${f.id}" style="padding:5px 10px">邀请</button>
+        </div>`).join('');
+      box.querySelectorAll('[data-invite]').forEach(b => b.addEventListener('click', async () => {
+        try { await api('/api/groups/' + g.id + '/invite', { method: 'POST', body: { id: b.dataset.invite } }); toast('已邀请', 'ok'); b.disabled = true; b.textContent = '已邀请'; }
+        catch (e) { toast(e.message, 'bad'); }
+      }));
+    }).catch(() => {});
 
     $('gAnnSave').addEventListener('click', async () => {
       try { await api('/api/groups/' + g.id + '/announcement', { method: 'POST', body: { text: $('gAnn').value } }); toast('公告已保存', 'ok'); }
