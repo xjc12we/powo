@@ -2263,10 +2263,10 @@
       <div class="modal-body" style="max-height:56vh;overflow-y:auto">
         <div class="glass panel" style="padding:14px">
           <div class="panel-title">群头像</div>
-          <div style="display:flex;align-items:center;gap:12px;margin-top:10px">
-            <div class="avatar-lg" style="cursor:default">${g.avatar ? avatarHtml(g.avatar) : '👥'}</div>
-            <button class="btn sm" id="gAvatarPick">上传群头像</button>
-          </div>
+          <label for="gAvatarFile" style="display:flex;align-items:center;gap:12px;margin-top:10px;cursor:pointer">
+            <div class="avatar-lg" style="cursor:pointer;pointer-events:none">${g.avatar ? avatarHtml(g.avatar) : '👥'}</div>
+            <span class="btn sm" style="pointer-events:none">上传群头像</span>
+          </label>
           <input type="file" id="gAvatarFile" accept="image/*" style="display:none">
         </div>
         <div class="glass panel" style="padding:14px">
@@ -2303,7 +2303,6 @@
       <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
     `);
 
-    $('gAvatarPick').addEventListener('click', () => $('gAvatarFile').click());
     $('gAvatarFile').addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
@@ -2320,7 +2319,8 @@
         try {
           await api('/api/groups/' + g.id + '/avatar', { method: 'POST', body: { data: c.toDataURL('image/jpeg', 0.8) } });
           toast('群头像已更新', 'ok');
-          closeModal(); refresh();
+          const prev = document.querySelector('.modal .avatar-lg');
+          if (prev) prev.innerHTML = avatarHtml(c.toDataURL('image/jpeg', 0.8));
         } catch (err) { toast(err.message, 'bad'); }
       };
       img.src = url;
