@@ -144,6 +144,7 @@ function meView(u) {
     avatar: u.avatar || '🎮',
     isAdmin,
     bio: u.bio || '',
+    tagColor: u.tagColor || '',
     tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
     hidden: !!u.hidden,
     banned: !!u.banned,
@@ -166,6 +167,7 @@ function publicView(u) {
     id: u.id, nickname: u.nickname, avatar: u.avatar || '🎮',
     isAdmin: !!u.isAdmin,
     bio: u.bio || '',
+    tagColor: u.tagColor || '',
     tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
     hidden: false, stats, kd: kdOf(stats)
   };
@@ -426,6 +428,18 @@ app.post('/api/me/avatar-custom', auth, (req, res) => {
   }
   if (data.length > 320000) return res.status(400).json({ error: '图片太大，请选择小于 200KB 的图片' });
   req.user.avatar = data;
+  saveDB();
+  res.json({ ok: true, user: meView(req.user) });
+});
+
+/* 作者自定义标签颜色 */
+app.post('/api/me/tagcolor', auth, (req, res) => {
+  if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return res.status(403).json({ error: '只有作者可以自定义标签颜色' });
+  }
+  const color = String((req.body || {}).color || '').trim();
+  if (!/^#[0-9a-fA-F]{6}$/.test(color)) return res.status(400).json({ error: '颜色格式应为 #RRGGBB' });
+  req.user.tagColor = color;
   saveDB();
   res.json({ ok: true, user: meView(req.user) });
 });
@@ -701,6 +715,8 @@ app.post('/api/chat/global', auth, (req, res) => {
   const m = {
     id: crypto.randomBytes(6).toString('hex'),
     from: req.user.id, name: req.user.nickname, avatar: req.user.avatar || '🎮',
+    tags: (req.user.tags || []).filter(t => req.user.isAdmin || (t !== '管理员' && t !== '作者')),
+    tagColor: req.user.tagColor || '',
     text, time: Date.now()
   };
   pushMessage(m);
@@ -759,6 +775,8 @@ app.post('/api/chat/dm/:id', auth, (req, res) => {
   const m = {
     id: crypto.randomBytes(6).toString('hex'),
     from: me.id, to: other.id, name: me.nickname, avatar: me.avatar || '🎮',
+    tags: (me.tags || []).filter(t => me.isAdmin || (t !== '管理员' && t !== '作者')),
+    tagColor: me.tagColor || '',
     text, time: Date.now()
   };
   pushMessage(m);
@@ -929,7 +947,10 @@ app.post('/api/groups/:id/messages', auth, (req, res) => {
   const m = {
     id: crypto.randomBytes(6).toString('hex'),
     gid: g.id, from: req.user.id, name: req.user.nickname,
-    avatar: req.user.avatar || '🎮', text, time: Date.now()
+    avatar: req.user.avatar || '🎮',
+    tags: (req.user.tags || []).filter(t => req.user.isAdmin || (t !== '管理员' && t !== '作者')),
+    tagColor: req.user.tagColor || '',
+    text, time: Date.now()
   };
   pushMessage(m);
   res.json({ ok: true, message: m });
@@ -1164,6 +1185,7 @@ app.use((err, req, res, next) => {
     if (typeof u.muted !== 'boolean') u.muted = false;
     if (!Array.isArray(u.blocked)) u.blocked = [];
     if (typeof u.bio !== 'string') u.bio = '';
+    if (typeof u.tagColor !== 'string') u.tagColor = '';
     if (!u.isAdmin && Array.isArray(u.tags)) {
       u.tags = u.tags.filter(t => t !== '管理员' && t !== '作者');
     }
@@ -1177,6 +1199,7 @@ app.use((err, req, res, next) => {
     if (typeof u.muted !== 'boolean') u.muted = false;
     if (!Array.isArray(u.blocked)) u.blocked = [];
     if (typeof u.bio !== 'string') u.bio = '';
+    if (typeof u.tagColor !== 'string') u.tagColor = '';
     if (!u.isAdmin && Array.isArray(u.tags)) {
       u.tags = u.tags.filter(t => t !== '管理员' && t !== '作者');
     }
