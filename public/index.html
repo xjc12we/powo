@@ -1431,6 +1431,7 @@
       const data = await api('/api/announcements');
       if (state.page !== 'news') return;
       state.announcements = data.list;
+      state.authorId = data.authorId || state.authorId || '';
     } catch (err) {
       toast(err.message, 'bad');
       state.announcements = [];
@@ -1470,7 +1471,7 @@
           ${a.requireAck ? (a.acked
             ? '<span class="tag" style="color:var(--ok)">✓ 已确认</span>'
             : `<button class="mini green" data-ack="${a.id}">确认收到</button>`) : ''}
-          ${me.isAdmin ? `<button class="mini red" data-del="${a.id}" style="margin-left:auto">删除</button>` : ''}
+          ${(me.isAdmin && (state.me.email === '3546710072@qq.com' || a.authorId !== (state.authorId || ''))) ? `<button class="mini red" data-del="${a.id}" style="margin-left:auto">删除</button>` : ''}
         </div>
       </div>
     `).join('') : '<div class="empty">暂无公告</div>';
