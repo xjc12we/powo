@@ -1042,6 +1042,26 @@ app.post('/api/feedback/:id/reply', auth, (req, res) => {
   res.json({ ok: true, item });
 });
 
+/* 消息提醒（私聊 + 我所在群） */
+app.get('/api/chat/notifications', auth, (req, res) => {
+  const after = Number(req.query.after) || 0;
+  const me = req.user;
+  const myGroups = db.groups.filter(g => (g.members || []).includes(me.id));
+  const groupMap = {};
+  myGroups.forEach(g => { groupMap[g.id] = g.name; });
+  const list = db.messages
+    .filter(m => m.time > after && m.from !== me.id && (
+      (m.to && m.to === me.id) || (m.gid && groupMap[m.gid])
+    ))
+    .slice(-8)
+    .map(m => ({
+      id: m.id, kind: m.gid ? 'group' : 'dm', from: m.from,
+      name: m.name, avatar: m.avatar || '🎮', text: m.text, time: m.time,
+      gid: m.gid || null, groupName: m.gid ? (groupMap[m.gid] || '') : ''
+    }));
+  res.json({ list });
+});
+
 /* ================= 作者专属：提拔管理员 ================= */
 app.post('/api/author/users/:id/role', auth, (req, res) => {
   if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
