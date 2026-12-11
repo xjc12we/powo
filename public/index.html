@@ -1053,6 +1053,30 @@
     renderTop();
     renderPage(state.page);
     checkUnreadWarnings();
+    checkSplash();
+  }
+
+  async function checkSplash() {
+    try {
+      const d = await api('/api/announcements/splash');
+      if (!d.item) return;
+      const a = d.item;
+      openModal(`
+        <h3>${esc(a.title)}</h3>
+        <p class="modal-sub">全服公告 · ${fmtTime(a.time)}</p>
+        <div class="terms-list" style="max-height:44vh">
+          <div class="terms-item">${esc(a.content)}</div>
+        </div>
+        <div class="hint" style="margin-top:10px">已确认 ${a.ackCount || 0} 人</div>
+        <div class="modal-actions">
+          <button class="btn" id="splashAck">我知道了</button>
+        </div>
+      `);
+      $('splashAck').addEventListener('click', async () => {
+        try { await api('/api/announcements/' + a.id + '/ack', { method: 'POST' }); } catch (e) {}
+        closeModal();
+      });
+    } catch (e) {}
   }
 
   function renderTop() {
@@ -1065,6 +1089,8 @@
 
   function renderPage(page) {
     state.page = page;
+    state.pageSeq = (state.pageSeq || 0) + 1;
+    const seq = state.pageSeq;
     document.querySelectorAll('#dock button').forEach(b => {
       b.classList.toggle('active', b.dataset.page === page);
     });
@@ -1205,12 +1231,13 @@
     $('pageHost').innerHTML = `<div class="page-title">公告</div><div class="empty">加载中…</div>`;
     try {
       const data = await api('/api/announcements');
+      if (state.page !== 'news') return;
       state.announcements = data.list;
     } catch (err) {
       toast(err.message, 'bad');
       state.announcements = [];
     }
-    paintNews();
+    if (state.page === 'news') paintNews();
   }
 
   function paintNews() {
@@ -1224,6 +1251,8 @@
                  background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.12);
                  border-radius:13px;outline:none">
         <textarea id="newsContent" maxlength="500" placeholder="公告内容（最多 500 字）"></textarea>
+        <label class="agree"><input type="checkbox" id="newsSplash"><span>设为开屏公告（登录后自动弹出）</span></label>
+        <label class="agree"><input type="checkbox" id="newsAck"><span>需要玩家点击确认（统计确认人数）</span></label>
         <button class="btn sm" id="newsSend" style="align-self:flex-end">发送公告</button>
       </div>
     ` : '';
@@ -1238,6 +1267,11 @@
         <div class="item-foot">
           <span>发布者 · ${esc(a.authorName)}</span>
           ${a.authorIsAdmin ? '<span class="tag gold">管理员</span>' : ''}
+          ${a.splash ? '<span class="tag">开屏</span>' : ''}
+          ${a.requireAck ? `<span class="tag">已确认 ${a.ackCount || 0} 人</span>` : ''}
+          ${a.requireAck ? (a.acked
+            ? '<span class="tag" style="color:var(--ok)">✓ 已确认</span>'
+            : `<button class="mini green" data-ack="${a.id}">确认收到</button>`) : ''}
           ${me.isAdmin ? `<button class="mini red" data-del="${a.id}" style="margin-left:auto">删除</button>` : ''}
         </div>
       </div>
@@ -1251,12 +1285,24 @@
         const content = $('newsContent').value.trim();
         if (!content) return toast('公告内容不能为空', 'bad');
         try {
-          await api('/api/announcements', { method: 'POST', body: { title, content } });
+          const splash = $('newsSplash').checked;
+          const requireAck = $('newsAck').checked;
+          await api('/api/announcements', { method: 'POST', body: { title, content, splash, requireAck } });
           toast('公告已发布', 'ok');
           renderNews();
         } catch (err) { toast(err.message, 'bad'); }
       });
     }
+
+    $('pageHost').querySelectorAll('[data-ack]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api('/api/announcements/' + btn.dataset.ack + '/ack', { method: 'POST' });
+          toast('已确认', 'ok');
+          renderNews();
+        } catch (err) { toast(err.message, 'bad'); }
+      });
+    });
 
     $('pageHost').querySelectorAll('[data-del]').forEach(btn => {
       btn.addEventListener('click', async () => {
@@ -1644,6 +1690,7 @@
     let d;
     try { d = await api('/api/friends'); }
     catch (e) { toast(e.message, 'bad'); return; }
+    if (state.page !== 'chat') return;
 
     const reqHtml = d.requests.length ? d.requests.map(r => `
       <div class="glass user-item">
@@ -1783,12 +1830,13 @@
     $('adminSearch').addEventListener('input', run);
     try {
       const data = await api('/api/admin/users');
+      if (state.page !== 'admin') return;
       state.adminUsers = data.list;
     } catch (err) {
       toast(err.message, 'bad');
       state.adminUsers = [];
     }
-    paintAdmin();
+    if (state.page === 'admin') paintAdmin();
   }
 
   function paintAdmin() {
