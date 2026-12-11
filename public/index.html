@@ -1000,6 +1000,14 @@
           <div class="hint" style="margin-top:8px">当前：${t.name}</div>
         </div>
 
+        ${state.me.email === '3546710072@qq.com' ? `
+        <div class="glass panel" style="padding:16px">
+          <div class="panel-title">发言冷却（作者专属）</div>
+          <div class="row" style="margin-top:10px"><span>每条消息间隔</span><span id="cdVal">${state.chatCooldown ?? 3} 秒</span></div>
+          <input type="range" id="cdRange" min="0" max="30" value="${state.chatCooldown ?? 3}" style="width:100%;margin-top:8px">
+          <button class="btn sm" id="cdSave" style="align-self:flex-end;margin-top:8px">保存冷却</button>
+        </div>` : ''}
+
         <div class="glass panel" style="padding:16px">
           <div class="switch-row">
             <div><div class="row-title">点击音效</div><div class="row-desc">按钮点击时的轻微提示音</div></div>
@@ -1049,6 +1057,18 @@
     document.querySelectorAll('[data-theme]').forEach(b => b.addEventListener('click', () => {
       prefs.theme = b.dataset.theme; savePrefs(); applyPrefs(); openSettings();
     }));
+
+    const cdRange = $('cdRange');
+    if (cdRange) {
+      cdRange.addEventListener('input', e => { $('cdVal').textContent = e.target.value + ' 秒'; });
+      $('cdSave').addEventListener('click', async () => {
+        try {
+          const d = await api('/api/author/settings', { method: 'POST', body: { chatCooldown: Number(cdRange.value) } });
+          state.chatCooldown = d.chatCooldown;
+          toast('冷却已设为 ' + d.chatCooldown + ' 秒', 'ok');
+        } catch (e) { toast(e.message, 'bad'); }
+      });
+    }
 
     $('soundSwitch').addEventListener('click', () => {
       prefs.sound = !prefs.sound; savePrefs();
@@ -1291,6 +1311,7 @@
     renderTop();
     renderPage(state.page);
     startNotifier();
+    api('/api/settings').then(d => { state.chatCooldown = d.chatCooldown; }).catch(() => {});
     checkUnreadWarnings();
     checkSplash();
   }
@@ -1982,13 +2003,18 @@
       } catch (e) { /* 忽略轮询错误 */ }
     };
     const send = async () => {
-      const text = $('chatInput').value.trim();
-      if (!text) return;
+      const input = $('chatInput');
+      const text = input.value.trim();
+      if (!text || input.dataset.sending === '1') return;
+      input.dataset.sending = '1';
+      const btn = $('chatSend');
+      if (btn) btn.disabled = true;
       try {
         await api('/api/chat/global', { method: 'POST', body: { text } });
-        $('chatInput').value = '';
+        input.value = '';
         await load();
       } catch (err) { toast(err.message, 'bad'); }
+      finally { input.dataset.sending = '0'; if (btn) btn.disabled = false; }
     };
     $('chatSend').addEventListener('click', send);
     $('chatInput').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
@@ -2188,9 +2214,11 @@
     };
     const send = async () => {
       const text = input.value.trim();
-      if (!text) return;
+      if (!text || input.dataset.sending === '1') return;
+      input.dataset.sending = '1';
       try { await api('/api/chat/dm/' + id, { method: 'POST', body: { text } }); input.value = ''; await load(); }
       catch (e) { toast(e.message, 'bad'); }
+      finally { input.dataset.sending = '0'; }
     };
     box.querySelector('#dmSend').addEventListener('click', send);
     input.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
@@ -2324,9 +2352,11 @@
     };
     const send = async () => {
       const text = input.value.trim();
-      if (!text) return;
+      if (!text || input.dataset.sending === '1') return;
+      input.dataset.sending = '1';
       try { await api('/api/groups/' + id + '/messages', { method: 'POST', body: { text } }); input.value = ''; await load(); }
       catch (e) { toast(e.message, 'bad'); }
+      finally { input.dataset.sending = '0'; }
     };
     box.querySelector('#gSend').addEventListener('click', send);
     input.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
