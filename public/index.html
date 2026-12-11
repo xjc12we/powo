@@ -177,7 +177,7 @@
   .dock button .ico{transition:transform .28s cubic-bezier(.2,1.4,.4,1)}
   .dock button.active .ico{transform:translateY(-2px) scale(1.12)}
   .chat-row{display:flex;gap:8px;margin:10px 0;align-items:flex-start}
-  .chat-avatar{flex:0 0 auto;width:34px;height:34px;border-radius:50%;overflow:hidden;margin-top:19px;
+  .chat-avatar{flex:0 0 auto;width:34px;height:34px;border-radius:50%;overflow:hidden;margin-top:0;
     background:rgba(255,255,255,.1);display:grid;place-items:center;font-size:16px;
     box-shadow:inset 0 1px 0 rgba(255,255,255,.2)}
   .chat-avatar img{width:100%;height:100%;object-fit:cover;display:block}
@@ -1987,15 +1987,15 @@
           chatAfter = Math.max(chatAfter, m.time);
           const mine = m.from === state.me.id;
           const canRecall = mine && (Date.now() - m.time) < 60000;
-          box.insertAdjacentHTML('afterbegin', `
+          box.insertAdjacentHTML('beforeend', `
             <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
               <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
               <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
+                <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
                 <div class="chat-meta">
                   <span style="flex:0 0 auto">${mine ? '我' : esc(m.name)}</span>${msgTags(m)}
                   <span style="flex:0 0 auto">${fmtTime(m.time)}</span>
                 </div>
-                <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
                 ${(canRecall || state.me.isAdmin) ? `<div class="chat-actions">
                   ${canRecall ? `<button class="mini" data-recall="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">撤回</button>` : ''}
                   ${state.me.isAdmin ? `<button class="mini red" data-delmsg="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">删除</button>` : ''}
@@ -2003,7 +2003,7 @@
               </div>
             </div>`);
         });
-        if (chatAfter === 0) box.scrollTop = 0;
+        box.scrollTop = box.scrollHeight;
       } catch (e) { /* 忽略轮询错误 */ }
     };
     const send = async () => {
@@ -2200,20 +2200,20 @@
           after = Math.max(after, m.time);
           const mine = m.from === state.me.id;
           const canRecall = mine && (Date.now() - m.time) < 60000;
-          listEl.insertAdjacentHTML('afterbegin', `
+          listEl.insertAdjacentHTML('beforeend', `
             <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
               <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
               <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
+                <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
                 <div class="chat-meta">
                   <span style="flex:0 0 auto">${mine ? '我' : esc(m.name)}</span>${msgTags(m)}
                   <span style="flex:0 0 auto">${fmtTime(m.time)}</span>
                 </div>
-                <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
                 ${canRecall ? `<div class="chat-actions"><button class="mini" data-recall="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">撤回</button></div>` : ''}
               </div>
             </div>`);
         });
-        if (d.list.length && after === d.list[d.list.length - 1].time) listEl.scrollTop = 0;
+        if (d.list.length) listEl.scrollTop = listEl.scrollHeight;
       } catch (e) {}
     };
     const send = async () => {
@@ -2329,15 +2329,15 @@
     const renderMsg = (m) => {
       const mine = m.from === me.id;
       const canRecall = mine && (Date.now() - m.time) < 60000;
-      listEl.insertAdjacentHTML('afterbegin', `
+      listEl.insertAdjacentHTML('beforeend', `
         <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
           <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
           <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
+            <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
             <div class="chat-meta">
               <span style="flex:0 0 auto">${mine ? '我' : esc(m.name)}</span>${msgTags(m)}
               <span style="flex:0 0 auto">${fmtTime(m.time)}</span>
             </div>
-            <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
             ${(canRecall || isAdmin) ? `<div class="chat-actions">
               ${canRecall ? `<button class="mini" data-grecall="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">撤回</button>` : ''}
               ${isAdmin ? `<button class="mini red" data-gdel="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">删除</button>` : ''}
@@ -2353,7 +2353,7 @@
           listEl.insertAdjacentHTML('beforeend', `<div class="hint" style="text-align:center;margin:6px 0">${esc(d.joinNotice)}</div>`);
         }
         d.list.forEach(m => { after = Math.max(after, m.time); renderMsg(m); });
-        if (d.list.length) listEl.scrollTop = 0;
+        if (d.list.length) listEl.scrollTop = listEl.scrollHeight;
       } catch (e) {}
     };
     const send = async () => {
