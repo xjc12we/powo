@@ -1987,7 +1987,7 @@
           chatAfter = Math.max(chatAfter, m.time);
           const mine = m.from === state.me.id;
           const canRecall = mine && (Date.now() - m.time) < 60000;
-          box.insertAdjacentHTML('beforeend', `
+          box.insertAdjacentHTML('afterbegin', `
             <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
               <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
               <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
@@ -2003,7 +2003,7 @@
               </div>
             </div>`);
         });
-        box.scrollTop = box.scrollHeight;
+        if (chatAfter === 0) box.scrollTop = 0;
       } catch (e) { /* 忽略轮询错误 */ }
     };
     const send = async () => {
@@ -2200,7 +2200,7 @@
           after = Math.max(after, m.time);
           const mine = m.from === state.me.id;
           const canRecall = mine && (Date.now() - m.time) < 60000;
-          listEl.insertAdjacentHTML('beforeend', `
+          listEl.insertAdjacentHTML('afterbegin', `
             <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
               <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
               <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
@@ -2213,7 +2213,7 @@
               </div>
             </div>`);
         });
-        if (d.list.length) listEl.scrollTop = listEl.scrollHeight;
+        if (d.list.length && after === d.list[d.list.length - 1].time) listEl.scrollTop = 0;
       } catch (e) {}
     };
     const send = async () => {
@@ -2329,7 +2329,7 @@
     const renderMsg = (m) => {
       const mine = m.from === me.id;
       const canRecall = mine && (Date.now() - m.time) < 60000;
-      listEl.insertAdjacentHTML('beforeend', `
+      listEl.insertAdjacentHTML('afterbegin', `
         <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
           <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
           <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
@@ -2353,7 +2353,7 @@
           listEl.insertAdjacentHTML('beforeend', `<div class="hint" style="text-align:center;margin:6px 0">${esc(d.joinNotice)}</div>`);
         }
         d.list.forEach(m => { after = Math.max(after, m.time); renderMsg(m); });
-        if (d.list.length) listEl.scrollTop = listEl.scrollHeight;
+        if (d.list.length) listEl.scrollTop = 0;
       } catch (e) {}
     };
     const send = async () => {
