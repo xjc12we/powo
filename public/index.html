@@ -564,7 +564,8 @@
     page: 'home',
     announcements: [],
     searchResults: [],
-    adminUsers: []
+    adminUsers: [],
+    adminQuery: ''
   };
 
   const $ = id => document.getElementById(id);
@@ -724,15 +725,24 @@
     if (!prefs.sound) return;
     try {
       audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-      const o = audioCtx.createOscillator();
+      const dur = 0.035;
+      const rate = audioCtx.sampleRate;
+      const buf = audioCtx.createBuffer(1, Math.floor(rate * dur), rate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) {
+        const k = 1 - i / data.length;
+        data[i] = (Math.random() * 2 - 1) * k * k;
+      }
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      const bp = audioCtx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 2600;
+      bp.Q.value = 1.2;
       const g = audioCtx.createGain();
-      o.type = 'sine';
-      o.frequency.value = 880;
-      g.gain.setValueAtTime(0.0001, audioCtx.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.06, audioCtx.currentTime + 0.005);
-      g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.08);
-      o.connect(g); g.connect(audioCtx.destination);
-      o.start(); o.stop(audioCtx.currentTime + 0.09);
+      g.gain.value = 0.18;
+      src.connect(bp); bp.connect(g); g.connect(audioCtx.destination);
+      src.start();
     } catch (e) {}
   }
   document.addEventListener('click', e => {
@@ -1755,7 +1765,22 @@
   /* ---------- 管理员后台 ---------- */
   async function renderAdmin() {
     if (!state.me.isAdmin) return;
-    $('pageHost').innerHTML = `<div class="page-title">用户管理</div><div class="empty">加载中…</div>`;
+    $('pageHost').innerHTML = `
+      <div class="page-title">用户管理</div>
+      <div class="glass panel" style="padding:12px">
+        <div class="row-input">
+          <input id="adminSearch" placeholder="搜索昵称 / 账号 / 邮箱 / ID" value="${esc(state.adminQuery || '')}">
+          <button class="btn sm" id="adminSearchBtn">搜索</button>
+        </div>
+        <div class="hint" style="margin-top:8px">可输入任意片段，本地即时过滤</div>
+      </div>
+      <div class="list" id="adminList"><div class="empty">加载中…</div></div>`;
+    const run = () => {
+      state.adminQuery = $('adminSearch').value.trim();
+      paintAdmin();
+    };
+    $('adminSearchBtn').addEventListener('click', run);
+    $('adminSearch').addEventListener('input', run);
     try {
       const data = await api('/api/admin/users');
       state.adminUsers = data.list;
@@ -1767,7 +1792,14 @@
   }
 
   function paintAdmin() {
-    const users = state.adminUsers;
+    const q = String(state.adminQuery || '').trim().toLowerCase();
+    const users = (state.adminUsers || []).filter(u => {
+      if (!q) return true;
+      return String(u.nickname || '').toLowerCase().includes(q)
+        || String(u.account || '').toLowerCase().includes(q)
+        || String(u.email || '').toLowerCase().includes(q)
+        || String(u.id || '').includes(q);
+    });
     const items = users.map(u => `
       <div class="glass user-item">
         <div class="user-left">
@@ -1796,12 +1828,13 @@
       </div>
     `).join('');
 
-    $('pageHost').innerHTML = `
-      <div class="page-title">用户管理 <span style="font-size:12px;color:var(--muted);font-weight:500">共 ${users.length} 人</span></div>
-      <div class="list">${items || '<div class="empty">暂无用户</div>'}</div>
-    `;
+    const box = $('adminList');
+    if (!box) return;
+    box.innerHTML = items || `<div class="empty">${q ? '没有匹配的用户' : '暂无用户'}</div>`;
+    const cnt = document.querySelector('#pageHost .page-title span');
+    if (cnt) cnt.textContent = `共 ${users.length} 人`;
 
-    $('pageHost').querySelectorAll('[data-act]').forEach(btn => {
+    box.querySelectorAll('[data-act]').forEach(btn => {
       btn.addEventListener('click', () => handleAdminAction(btn.dataset.act, btn.dataset.id));
     });
   }
