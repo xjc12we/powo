@@ -50,7 +50,7 @@ function rateLimit(req, res, next) {
 }
 
 /* ================= 数据层 ================= */
-const EMPTY_DB = { users: [], announcements: [], feedback: [], groups: [], settings: { chatCooldown: 3 }, codes: {}, adminCodes: {} };
+const EMPTY_DB = { users: [], announcements: [], feedback: [], groups: [], servers: [], settings: { chatCooldown: 3 }, codes: {}, adminCodes: {} };
 let db = JSON.parse(JSON.stringify(EMPTY_DB));
 
 async function loadDB() {
@@ -1126,6 +1126,78 @@ app.get('/api/chat/notifications', auth, (req, res) => {
   res.json({ list });
 });
 
+/* ================= 游戏服务器 ================= */
+function serverView(g) {
+  return {
+    id: g.id, name: g.name, host: g.host, port: g.port,
+    map: g.map || '竞技场', mode: g.mode || 'pvp',
+    minPlayers: g.minPlayers || 1, maxPlayers: g.maxPlayers || 8,
+    status: g.status || 'stopped', updatedAt: g.updatedAt || g.createdAt
+  };
+}
+
+/* 游戏和网页都读这个（需要登录，防止被随意扫描） */
+app.get('/api/servers', (req, res) => {
+  // 公开只读：游戏客户端用于显示服务器列表
+  const list = db.servers.map(serverView);
+  res.json({ list });
+});
+
+/* 作者：新建 */
+app.post('/api/author/servers', auth, (req, res) => {
+  if (!isAuthor(req.user)) return res.status(403).json({ error: '只有作者可以管理服务器' });
+  const b = req.body || {};
+  const name = String(b.name || '').trim();
+  const host = String(b.host || '').trim();
+  if (!name || !host) return res.status(400).json({ error: '名称和地址不能为空' });
+  const g = {
+    id: crypto.randomBytes(6).toString('hex'),
+    name, host, port: Number(b.port) || 34567,
+    map: String(b.map || '竞技场'), mode: String(b.mode || 'pvp'),
+    minPlayers: Number(b.minPlayers) || 1, maxPlayers: Number(b.maxPlayers) || 8,
+    status: 'stopped', createdAt: Date.now(), updatedAt: Date.now()
+  };
+  db.servers.push(g);
+  saveDB();
+  res.json({ ok: true, server: serverView(g) });
+});
+
+/* 作者：修改配置 */
+app.post('/api/author/servers/:id/update', auth, (req, res) => {
+  if (!isAuthor(req.user)) return res.status(403).json({ error: '只有作者可以管理服务器' });
+  const g = db.servers.find(x => x.id === req.params.id);
+  if (!g) return res.status(404).json({ error: '服务器不存在' });
+  const b = req.body || {};
+  ['name', 'host', 'map', 'mode'].forEach(k => { if (b[k] !== undefined) g[k] = String(b[k]); });
+  ['port', 'minPlayers', 'maxPlayers'].forEach(k => { if (b[k] !== undefined) g[k] = Number(b[k]) || g[k]; });
+  g.maxPlayers = Math.max(1, Math.min(64, g.maxPlayers));
+  g.minPlayers = Math.max(1, Math.min(g.maxPlayers, g.minPlayers));
+  g.updatedAt = Date.now();
+  saveDB();
+  res.json({ ok: true, server: serverView(g) });
+});
+
+/* 作者：开 / 关 */
+app.post('/api/author/servers/:id/status', auth, (req, res) => {
+  if (!isAuthor(req.user)) return res.status(403).json({ error: '只有作者可以管理服务器' });
+  const g = db.servers.find(x => x.id === req.params.id);
+  if (!g) return res.status(404).json({ error: '服务器不存在' });
+  g.status = (req.body || {}).status === 'running' ? 'running' : 'stopped';
+  g.updatedAt = Date.now();
+  saveDB();
+  res.json({ ok: true, server: serverView(g) });
+});
+
+/* 作者：删除 */
+app.delete('/api/author/servers/:id', auth, (req, res) => {
+  if (!isAuthor(req.user)) return res.status(403).json({ error: '只有作者可以管理服务器' });
+  const before = db.servers.length;
+  db.servers = db.servers.filter(x => x.id !== req.params.id);
+  if (db.servers.length === before) return res.status(404).json({ error: '服务器不存在' });
+  saveDB();
+  res.json({ ok: true });
+});
+
 /* ================= 作者专属：提拔管理员 ================= */
 app.post('/api/author/users/:id/role', auth, (req, res) => {
   if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
@@ -1236,6 +1308,7 @@ app.use((err, req, res, next) => {
   if (!Array.isArray(db.messages)) db.messages = [];
   if (!Array.isArray(db.feedback)) db.feedback = [];
   if (!Array.isArray(db.groups)) db.groups = [];
+  if (!Array.isArray(db.servers)) db.servers = [];
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3 };
   if (typeof db.settings.chatCooldown !== 'number') db.settings.chatCooldown = 3;
   db.users.forEach(u => {
