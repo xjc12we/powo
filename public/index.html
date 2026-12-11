@@ -59,7 +59,7 @@
   #app{
     max-width:520px;margin:0 auto;min-height:100dvh;
     display:flex;flex-direction:column;
-    padding:18px 16px 120px;position:relative;
+    padding:18px 16px 160px;position:relative;
   }
 
   #authView{flex:1;display:grid;place-items:center;padding:26px 0}
@@ -176,6 +176,19 @@
   .user-item:hover{transform:translateY(-2px);box-shadow:0 30px 60px -30px rgba(0,0,0,.9)}
   .dock button .ico{transition:transform .28s cubic-bezier(.2,1.4,.4,1)}
   .dock button.active .ico{transform:translateY(-2px) scale(1.12)}
+  .chat-row{display:flex;gap:8px;margin:10px 0;align-items:flex-start}
+  .chat-avatar{flex:0 0 auto;width:34px;height:34px;border-radius:50%;overflow:hidden;
+    background:rgba(255,255,255,.1);display:grid;place-items:center;font-size:16px;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.2)}
+  .chat-avatar img{width:100%;height:100%;object-fit:cover;display:block}
+  .chat-col{display:flex;flex-direction:column;max-width:70%;gap:4px;min-width:0}
+  .chat-bubble{padding:9px 13px;border-radius:14px;font-size:13.5px;line-height:1.55;
+    word-break:break-word;position:relative;animation:msgIn .22s ease both;max-width:100%}
+  .chat-bubble.me{background:linear-gradient(150deg,rgba(91,140,255,.42),rgba(34,211,238,.22));
+    border:1px solid rgba(255,255,255,.14);border-bottom-right-radius:5px}
+  .chat-bubble.other{background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.08);border-bottom-left-radius:5px}
+  .chat-meta{font-size:11px;color:var(--muted);display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  @keyframes msgIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
   .page-title{position:relative;padding-left:12px}
   .page-title::before{content:"";position:absolute;left:0;top:50%;transform:translateY(-50%);
     width:4px;height:18px;border-radius:4px;background:linear-gradient(180deg,var(--acc),var(--acc2));
@@ -356,7 +369,8 @@
   .dock button{
     flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;
     padding:8px 4px;border-radius:19px;border:0;background:transparent;
-    color:var(--muted);font-size:10.5px;font-family:inherit;cursor:pointer;transition:.22s;
+    color:var(--muted);font-size:10px;font-family:inherit;cursor:pointer;transition:.22s;
+    white-space:nowrap;letter-spacing:-.2px;
     position:relative;z-index:1;
   }
   .dock button .ico{font-size:18px;line-height:1;transition:transform .22s}
@@ -1436,6 +1450,11 @@
 
       ${state.me.email === '3546710072@qq.com' ? `
       <div class="glass panel">
+        <div class="row" style="cursor:pointer" id="authorGroupsRow">
+          <span>群聊管理（全部群）</span><span style="font-weight:800;color:var(--acc2)">管理</span>
+        </div>
+      </div>
+      <div class="glass panel">
         <div class="row" style="cursor:pointer" id="fbInboxRow">
           <span>反馈收件箱</span><span style="font-weight:800;color:var(--gold)" id="fbInboxCount">查看</span>
         </div>
@@ -1482,6 +1501,9 @@
         renderProfile();
       }
     });
+
+    const agRow = $('authorGroupsRow');
+    if (agRow) agRow.addEventListener('click', openAuthorGroups);
 
     const inboxRow = $('fbInboxRow');
     if (inboxRow) {
@@ -1727,6 +1749,7 @@
       <div class="glass panel" style="padding:10px;flex-direction:row;gap:8px;background:rgba(255,255,255,.03);backdrop-filter:blur(24px) saturate(190%);border-color:rgba(255,255,255,.08);border-radius:24px;backdrop-filter:blur(10px) saturate(180%)">
         <button class="mini" data-ctab="global">世界</button>
         <button class="mini" data-ctab="friends">好友</button>
+        <button class="mini" data-ctab="groups">群聊</button>
         <button class="mini" data-ctab="feedback">反馈</button>
       </div>
       <div id="chatBody"></div>
@@ -1740,6 +1763,7 @@
   function paintChat() {
     stopChat();
     if (chatTab === 'global') return paintGlobalChat();
+    if (chatTab === 'groups') return renderGroups();
     if (chatTab === 'feedback') return renderFeedback();
     return paintFriends();
   }
@@ -2001,6 +2025,258 @@
     });
     load();
     dmTimer = setInterval(load, 4000);
+  }
+
+
+  /* ---------- 群聊 ---------- */
+  let groupTimer = null;
+
+  async function renderGroups() {
+    stopChat();
+    $('chatBody').innerHTML = `
+      <div class="glass panel" style="padding:14px">
+        <div class="panel-title">创建群聊</div>
+        <div class="row-input" style="margin-top:10px">
+          <input id="groupName" maxlength="20" placeholder="给群聊起个名字">
+          <button class="btn sm" id="groupCreate">创建</button>
+        </div>
+      </div>
+      <div class="list" id="groupList"><div class="empty">加载中…</div></div>`;
+
+    $('groupCreate').addEventListener('click', async () => {
+      const name = $('groupName').value.trim();
+      if (!name) return toast('请输入群名称', 'bad');
+      try { await api('/api/groups', { method: 'POST', body: { name } }); toast('群聊已创建', 'ok'); renderGroups(); }
+      catch (e) { toast(e.message, 'bad'); }
+    });
+
+    try {
+      const d = await api('/api/groups');
+      if (state.page !== 'chat' || chatTab !== 'groups') return;
+      const box = $('groupList');
+      if (!d.list.length) { box.innerHTML = '<div class="empty">还没有群聊，创建一个吧</div>'; return; }
+      box.innerHTML = d.list.map(g => `
+        <div class="glass user-item">
+          <div class="user-left">
+            <div class="user-avatar">${g.muteAll ? '🔇' : '👥'}</div>
+            <div style="min-width:0">
+              <div class="user-name">${esc(g.name)}</div>
+              <div class="user-acc">群主 ${esc(g.ownerName)} · ${g.members} 人</div>
+            </div>
+          </div>
+          <div class="user-actions">
+            ${g.joined
+              ? `<button class="mini" data-open-g="${g.id}">进入</button>`
+              : `<button class="mini green" data-join-g="${g.id}">加入</button>`}
+          </div>
+        </div>`).join('');
+      box.querySelectorAll('[data-open-g]').forEach(b => b.addEventListener('click', () => openGroup(b.dataset.openG)));
+      box.querySelectorAll('[data-join-g]').forEach(b => b.addEventListener('click', async () => {
+        try { const r = await api('/api/groups/' + b.dataset.joinG + '/join', { method: 'POST' }); toast(r.notice || '已加入群聊', 'ok'); renderGroups(); }
+        catch (e) { toast(e.message, 'bad'); }
+      }));
+    } catch (e) { toast(e.message, 'bad'); }
+  }
+
+  async function openGroup(id) {
+    const old = document.getElementById('groupScreen');
+    if (old) old.remove();
+    let info;
+    try { info = (await api('/api/groups/' + id)).group; }
+    catch (e) { toast(e.message, 'bad'); return; }
+    const g = info;
+    const isOwner = g.ownerId === state.me.id;
+    const isAdmin = isOwner || (g.admins || []).includes(state.me.id);
+    const me = state.me;
+
+    const box = document.createElement('div');
+    box.id = 'groupScreen';
+    box.style.cssText = 'position:fixed;inset:0;z-index:95;background:#05070e;display:flex;flex-direction:column;padding:12px 12px 16px';
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;padding:2px 0 10px">
+        <div style="flex:1;min-width:0">
+          <div style="font-size:16px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(g.name)}</div>
+          <div style="font-size:11px;color:var(--muted)">${g.members.length} 人 · ${isOwner ? '群主' : (isAdmin ? '管理员' : '成员')}</div>
+        </div>
+        ${isAdmin ? '<button class="mini" id="gManage">管理</button>' : ''}
+        <button class="mini" id="gBack">返回</button>
+      </div>
+      ${g.announcement ? `<div class="glass" style="padding:10px 12px;border-radius:14px;font-size:12.5px;color:#cfe0ff;margin-bottom:8px">📢 ${esc(g.announcement)}</div>` : ''}
+      ${g.muteAll ? '<div class="hint" style="color:var(--warn,#ffd479);margin-bottom:6px">全员禁言中</div>' : ''}
+      <div id="gList" style="flex:1;overflow-y:auto;padding:4px 2px"></div>
+      <div class="row-input" style="margin-top:10px">
+        <input id="gInput" maxlength="300" placeholder="说点什么…">
+        <button class="btn sm" id="gSend">发送</button>
+      </div>`;
+    document.body.appendChild(box);
+    const listEl = box.querySelector('#gList');
+    const input = box.querySelector('#gInput');
+    let after = 0;
+    const close = () => { if (groupTimer) { clearInterval(groupTimer); groupTimer = null; } box.remove(); };
+    box.querySelector('#gBack').addEventListener('click', close);
+
+    const renderMsg = (m) => {
+      const mine = m.from === me.id;
+      const canRecall = mine && (Date.now() - m.time) < 60000;
+      listEl.insertAdjacentHTML('beforeend', `
+        <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
+          <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
+          <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
+            <div class="chat-meta">
+              <span>${mine ? '我' : esc(m.name)} · ${fmtTime(m.time)}</span>
+              ${canRecall ? `<button class="mini" data-grecall="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">撤回</button>` : ''}
+              ${isAdmin ? `<button class="mini red" data-gdel="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">删除</button>` : ''}
+            </div>
+            <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
+          </div>
+        </div>`);
+    };
+
+    const load = async () => {
+      try {
+        const d = await api('/api/groups/' + id + '/messages?after=' + after);
+        if (after === 0 && d.joinNotice) {
+          listEl.insertAdjacentHTML('beforeend', `<div class="hint" style="text-align:center;margin:6px 0">${esc(d.joinNotice)}</div>`);
+        }
+        d.list.forEach(m => { after = Math.max(after, m.time); renderMsg(m); });
+        if (d.list.length) listEl.scrollTop = listEl.scrollHeight;
+      } catch (e) {}
+    };
+    const send = async () => {
+      const text = input.value.trim();
+      if (!text) return;
+      try { await api('/api/groups/' + id + '/messages', { method: 'POST', body: { text } }); input.value = ''; await load(); }
+      catch (e) { toast(e.message, 'bad'); }
+    };
+    box.querySelector('#gSend').addEventListener('click', send);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+
+    listEl.addEventListener('click', async (ev) => {
+      const rc = ev.target.closest('[data-grecall]');
+      if (rc) {
+        try { await api('/api/chat/messages/' + rc.dataset.grecall, { method: 'DELETE' }); after = 0; listEl.innerHTML = ''; await load(); }
+        catch (e) { toast(e.message, 'bad'); }
+        return;
+      }
+      const dl = ev.target.closest('[data-gdel]');
+      if (dl) {
+        try { await api('/api/chat/global/' + dl.dataset.gdel, { method: 'DELETE' }); after = 0; listEl.innerHTML = ''; await load(); }
+        catch (e) { toast(e.message, 'bad'); }
+      }
+    });
+
+    if (isAdmin) box.querySelector('#gManage').addEventListener('click', () => openGroupManage(g, isOwner, () => { close(); openGroup(id); }));
+    load();
+    groupTimer = setInterval(load, 4000);
+  }
+
+  function openGroupManage(g, isOwner, refresh) {
+    openModal(`
+      <h3>群管理</h3>
+      <p class="modal-sub">${esc(g.name)} · ${g.members.length} 人</p>
+      <div class="modal-body" style="max-height:56vh;overflow-y:auto">
+        <div class="glass panel" style="padding:14px">
+          <div class="panel-title">群公告</div>
+          <textarea id="gAnn" maxlength="300" placeholder="群公告（最多 300 字）">${esc(g.announcement || '')}</textarea>
+          <button class="btn sm" id="gAnnSave" style="align-self:flex-end;margin-top:8px">保存公告</button>
+        </div>
+        <div class="glass panel" style="padding:14px">
+          <div class="switch-row">
+            <div><div class="row-title">全员禁言</div><div class="row-desc">开启后只有群主/管理员/作者可发言</div></div>
+            <button class="switch ${g.muteAll ? 'on' : ''}" id="gMuteSwitch"></button>
+          </div>
+        </div>
+        <div class="glass panel" style="padding:14px">
+          <div class="panel-title">成员（${g.members.length}）</div>
+          <div class="list" style="margin-top:8px">
+            ${g.members.map(m => `
+              <div class="user-item" style="padding:10px;border-radius:14px">
+                <div class="user-left">
+                  <div class="user-avatar">${avatarHtml(m.avatar)}</div>
+                  <div><div class="user-name">${esc(m.nickname)}${m.id === g.ownerId ? ' <span class="tag gold">群主</span>' : ((g.admins || []).includes(m.id) ? ' <span class="tag">管理员</span>' : '')}</div></div>
+                </div>
+                ${isOwner && m.id !== g.ownerId ? `<div class="user-actions">
+                  <button class="mini" data-gadmin="${m.id}">${(g.admins || []).includes(m.id) ? '取消管理' : '设为管理'}</button>
+                  <button class="mini red" data-gkick="${m.id}">移出</button></div>` : ''}
+              </div>`).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
+    `);
+
+    $('gAnnSave').addEventListener('click', async () => {
+      try { await api('/api/groups/' + g.id + '/announcement', { method: 'POST', body: { text: $('gAnn').value } }); toast('公告已保存', 'ok'); }
+      catch (e) { toast(e.message, 'bad'); }
+    });
+    $('gMuteSwitch').addEventListener('click', async () => {
+      try { const r = await api('/api/groups/' + g.id + '/mute', { method: 'POST', body: { muted: !g.muteAll } }); toast(r.muteAll ? '已全员禁言' : '已解除全员禁言', 'ok'); closeModal(); refresh(); }
+      catch (e) { toast(e.message, 'bad'); }
+    });
+    document.querySelectorAll('[data-gadmin]').forEach(b => b.addEventListener('click', async () => {
+      const id = b.dataset.gadmin;
+      try { await api('/api/groups/' + g.id + '/admin', { method: 'POST', body: { id, isAdmin: b.textContent.includes('设为') } }); toast('已更新管理员', 'ok'); closeModal(); refresh(); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
+    document.querySelectorAll('[data-gkick]').forEach(b => b.addEventListener('click', async () => {
+      if (!confirm('移出该成员？')) return;
+      try { await api('/api/groups/' + g.id + '/kick', { method: 'POST', body: { id: b.dataset.gkick } }); toast('已移出', 'ok'); closeModal(); refresh(); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
+  }
+
+  /* ---------- 作者：群聊总管理 ---------- */
+  async function openAuthorGroups() {
+    let d;
+    try { d = await api('/api/author/groups'); }
+    catch (e) { toast(e.message, 'bad'); return; }
+    if (!d.list.length) return toast('还没有任何群聊', 'ok');
+    openModal(`
+      <h3>群聊管理</h3>
+      <p class="modal-sub">共 ${d.list.length} 个群 · 仅作者可见</p>
+      <div class="modal-body" style="max-height:56vh;overflow-y:auto">
+        ${d.list.map(g => `
+          <div class="glass panel" style="padding:14px">
+            <div class="row"><span style="font-weight:700">${esc(g.name)}</span><span style="font-size:11px;color:var(--muted)">${g.members} 人</span></div>
+            <div class="hint" style="margin:4px 0">群主：${esc(g.ownerName)}${g.muteAll ? ' · 已全员禁言' : ''}</div>
+            <div class="user-actions" style="margin-top:8px">
+              <button class="mini" data-ag-msgs="${g.id}">查看消息</button>
+              <button class="mini" data-ag-warn="${g.id}">警告群主</button>
+              <button class="mini ${g.muteAll ? 'green' : 'red'}" data-ag-mute="${g.id}">${g.muteAll ? '解除禁言' : '全员禁言'}</button>
+              <button class="mini red" data-ag-dissolve="${g.id}">强制解散</button>
+            </div>
+          </div>`).join('')}
+      </div>
+      <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
+    `);
+    document.querySelectorAll('[data-ag-msgs]').forEach(b => b.addEventListener('click', async () => {
+      const id = b.dataset.agMsgs;
+      const r = await api('/api/author/groups/' + id + '/messages');
+      openModal(`
+        <h3>群消息</h3>
+        <div class="modal-body" style="max-height:56vh;overflow-y:auto">
+          ${r.list.map(m => `<div style="padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06)">
+            <div style="font-size:11px;color:var(--muted)">${esc(m.name)} · ${fmtTime(m.time)}</div>
+            <div style="font-size:13px;margin-top:3px;word-break:break-word">${esc(m.text)}</div></div>`).join('') || '<div class="empty">暂无消息</div>'}
+        </div>
+        <div class="modal-actions"><button class="btn" data-close>关闭</button></div>`);
+    }));
+    document.querySelectorAll('[data-ag-warn]').forEach(b => b.addEventListener('click', async () => {
+      const text = prompt('警告内容（会发给群主）');
+      if (!text) return;
+      try { await api('/api/author/groups/' + b.dataset.agWarn + '/warn', { method: 'POST', body: { text } }); toast('已警告群主', 'ok'); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
+    document.querySelectorAll('[data-ag-mute]').forEach(b => b.addEventListener('click', async () => {
+      const on = b.textContent.includes('解除') ? false : true;
+      try { await api('/api/author/groups/' + b.dataset.agMute + '/mute', { method: 'POST', body: { muted: on } }); toast(on ? '已全员禁言' : '已解除禁言', 'ok'); openAuthorGroups(); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
+    document.querySelectorAll('[data-ag-dissolve]').forEach(b => b.addEventListener('click', async () => {
+      if (!confirm('确定强制解散该群？消息也会删除')) return;
+      try { await api('/api/author/groups/' + b.dataset.agDissolve + '/dissolve', { method: 'POST', body: {} }); toast('群聊已解散', 'ok'); openAuthorGroups(); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
   }
 
   /* ---------- 管理员后台 ---------- */
