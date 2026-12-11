@@ -50,7 +50,7 @@ function rateLimit(req, res, next) {
 }
 
 /* ================= 数据层 ================= */
-const EMPTY_DB = { users: [], announcements: [], feedback: [], groups: [], codes: {}, adminCodes: {} };
+const EMPTY_DB = { users: [], announcements: [], feedback: [], groups: [], settings: { chatCooldown: 3 }, codes: {}, adminCodes: {} };
 let db = JSON.parse(JSON.stringify(EMPTY_DB));
 
 async function loadDB() {
@@ -715,6 +715,7 @@ app.get('/api/chat/global', auth, (req, res) => {
 });
 
 app.post('/api/chat/global', auth, (req, res) => {
+  if (chatCooldownBlocked(req, res)) return;
   if (req.user.muted) return res.status(403).json({ error: '你已被禁言，无法发言' });
   const text = String((req.body || {}).text || '').trim();
   if (!text) return res.status(400).json({ error: '内容不能为空' });
@@ -768,6 +769,7 @@ app.get('/api/chat/dm/:id', auth, (req, res) => {
 });
 
 app.post('/api/chat/dm/:id', auth, (req, res) => {
+  if (chatCooldownBlocked(req, res)) return;
   const me = req.user;
   const other = db.users.find(u => u.id === req.params.id);
   if (!other) return res.status(404).json({ error: '用户不存在' });
@@ -788,6 +790,39 @@ app.post('/api/chat/dm/:id', auth, (req, res) => {
   };
   pushMessage(m);
   res.json({ ok: true, message: m });
+});
+
+/* ================= 发言冷却 ================= */
+const chatLast = new Map();
+function chatCooldownBlocked(req, res) {
+  const sec = Math.max(0, Math.min(60, Number(db.settings.chatCooldown) || 0));
+  if (!sec) return false;
+  const now = Date.now();
+  const last = chatLast.get(req.user.id) || 0;
+  const wait = Math.ceil((last + sec * 1000 - now) / 1000);
+  if (wait > 0) {
+    res.status(429).json({ error: `发送太快，请等待 ${wait} 秒`, wait });
+    return true;
+  }
+  chatLast.set(req.user.id, now);
+  return false;
+}
+
+/* 读取设置 */
+app.get('/api/settings', auth, (req, res) => {
+  res.json({ chatCooldown: Number(db.settings.chatCooldown) || 0 });
+});
+
+/* 作者调整冷却 */
+app.post('/api/author/settings', auth, (req, res) => {
+  if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return res.status(403).json({ error: '只有作者可以调整发言冷却' });
+  }
+  const v = Number((req.body || {}).chatCooldown);
+  if (!Number.isFinite(v) || v < 0 || v > 60) return res.status(400).json({ error: '冷却需在 0-60 秒之间' });
+  db.settings.chatCooldown = Math.round(v);
+  saveDB();
+  res.json({ ok: true, chatCooldown: db.settings.chatCooldown });
 });
 
 /* ================= 群聊 ================= */
@@ -942,6 +977,7 @@ app.get('/api/groups/:id/messages', auth, (req, res) => {
 });
 
 app.post('/api/groups/:id/messages', auth, (req, res) => {
+  if (chatCooldownBlocked(req, res)) return;
   const g = db.groups.find(x => x.id === req.params.id);
   if (!g) return res.status(404).json({ error: '群聊不存在' });
   if (!(g.members || []).includes(req.user.id)) return res.status(403).json({ error: '你不在该群' });
@@ -1200,6 +1236,8 @@ app.use((err, req, res, next) => {
   if (!Array.isArray(db.messages)) db.messages = [];
   if (!Array.isArray(db.feedback)) db.feedback = [];
   if (!Array.isArray(db.groups)) db.groups = [];
+  if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3 };
+  if (typeof db.settings.chatCooldown !== 'number') db.settings.chatCooldown = 3;
   db.users.forEach(u => {
     if (!Array.isArray(u.friends)) u.friends = [];
     if (!Array.isArray(u.friendRequests)) u.friendRequests = [];
