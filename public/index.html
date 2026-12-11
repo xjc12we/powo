@@ -469,7 +469,29 @@
 
         <button type="submit" class="btn" id="loginBtn">登 录</button>
 
-        <div class="auth-foot">还没有账号？<button type="button" class="link" id="goRegister">注册账号</button></div>
+        <div class="auth-foot">还没有账号？<button type="button" class="link" id="goRegister">注册账号</button> · <button type="button" class="link" id="goForgot">忘记密码</button></div>
+      </form>
+
+      <form id="forgotForm" class="form hidden" novalidate>
+        <h2 class="auth-title">找回密码</h2>
+        <p class="auth-sub">通过邮箱验证码重置密码</p>
+        <label class="fld">
+          <span>注册邮箱</span>
+          <input id="forgotEmail" type="email" placeholder="例如 12345678@qq.com">
+        </label>
+        <div class="fld">
+          <span>邮箱验证码</span>
+          <div class="code-row">
+            <input id="forgotCode" type="text" maxlength="6" inputmode="numeric" placeholder="6 位数字">
+            <button type="button" class="btn-code" id="forgotSendCode">获取验证码</button>
+          </div>
+        </div>
+        <label class="fld">
+          <span>新密码</span>
+          <input id="forgotPassword" type="password" placeholder="6-20 位字符">
+        </label>
+        <button type="submit" class="btn">重置密码并登录</button>
+        <div class="auth-foot"><button type="button" class="link" id="backLogin">返回登录</button></div>
       </form>
 
       <form id="regForm" class="form hidden" novalidate>
@@ -1034,14 +1056,52 @@
     }
   });
 
+  let forgotTimer = null, forgotLeft = 0;
+  $('forgotSendCode').addEventListener('click', async () => {
+    const email = $('forgotEmail').value.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{3,17}@qq\.com$/i.test(email)) return toast('请输入正确的 QQ 邮箱', 'bad');
+    const btn = $('forgotSendCode');
+    try {
+      await api('/api/forgot/send', { method: 'POST', body: { email } });
+      toast('验证码已发送，请查看邮箱/日志', 'ok');
+      forgotLeft = 60; btn.disabled = true;
+      btn.textContent = forgotLeft + 's';
+      clearInterval(forgotTimer);
+      forgotTimer = setInterval(() => {
+        forgotLeft--;
+        if (forgotLeft <= 0) { clearInterval(forgotTimer); btn.disabled = false; btn.textContent = '获取验证码'; }
+        else btn.textContent = forgotLeft + 's';
+      }, 1000);
+    } catch (e) { toast(e.message, 'bad'); }
+  });
+
+  $('forgotForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const email = $('forgotEmail').value.trim();
+    const code = $('forgotCode').value.trim();
+    const password = $('forgotPassword').value;
+    if (!code) return toast('请输入验证码', 'bad');
+    if (password.length < 6 || password.length > 20) return toast('密码长度需为 6-20 位', 'bad');
+    try {
+      await api('/api/forgot/reset', { method: 'POST', body: { email, code, password } });
+      toast('密码已重置，请用新密码登录', 'ok');
+      $('loginAccount').value = email;
+      $('forgotForm').reset();
+      switchAuth('login');
+    } catch (err) { toast(err.message, 'bad'); }
+  });
+
   function switchAuth(name) {
-    const isLogin = name === 'login';
-    loginForm.classList.toggle('hidden', !isLogin);
-    $('regForm').classList.toggle('hidden', isLogin);
-    if (isLogin) $('loginAccount').focus({ preventScroll: true });
-    else $('regEmail').focus({ preventScroll: true });
+    loginForm.classList.toggle('hidden', name !== 'login');
+    $('regForm').classList.toggle('hidden', name !== 'register');
+    $('forgotForm').classList.toggle('hidden', name !== 'forgot');
+    if (name === 'login') $('loginAccount').focus({ preventScroll: true });
+    else if (name === 'register') $('regEmail').focus({ preventScroll: true });
+    else $('forgotEmail').focus({ preventScroll: true });
   }
   $('goRegister').addEventListener('click', () => switchAuth('register'));
+  $('goForgot').addEventListener('click', () => switchAuth('forgot'));
+  $('backLogin').addEventListener('click', () => switchAuth('login'));
   document.querySelectorAll('#loginTerms, #regTerms').forEach(b => b.addEventListener('click', openTerms));
   $('goLogin').addEventListener('click', () => switchAuth('login'));
 
@@ -1095,9 +1155,15 @@
       b.classList.toggle('active', b.dataset.page === page);
     });
     const host = $('pageHost');
+    const order = ['home', 'news', 'chat', 'profile', 'search', 'admin'];
+    const prevIdx = order.indexOf(state.prevPage || 'home');
+    const nextIdx = order.indexOf(page);
+    const dir = nextIdx >= prevIdx ? 1 : -1;
+    host.style.setProperty('--slide-from', (dir > 0 ? 18 : -18) + 'px');
     host.style.animation = 'none';
     void host.offsetWidth;
-    host.style.animation = '';
+    host.style.animation = 'pageSlide .3s cubic-bezier(.22,.9,.3,1) both';
+    state.prevPage = page;
 
     if (page === 'home') renderHome();
     else if (page === 'news') renderNews();
@@ -1368,6 +1434,13 @@
         </div>
       </div>
 
+      ${state.me.email === '3546710072@qq.com' ? `
+      <div class="glass panel">
+        <div class="row" style="cursor:pointer" id="fbInboxRow">
+          <span>反馈收件箱</span><span style="font-weight:800;color:var(--gold)" id="fbInboxCount">查看</span>
+        </div>
+      </div>` : ''}
+
       <div class="glass panel">
         <div class="row-title">账号操作</div>
         <div class="row-desc" style="margin:4px 0 12px">退出后需要重新输入账号密码登录</div>
@@ -1409,6 +1482,15 @@
         renderProfile();
       }
     });
+
+    const inboxRow = $('fbInboxRow');
+    if (inboxRow) {
+      inboxRow.addEventListener('click', openFeedbackInbox);
+      api('/api/feedback/inbox').then(d => {
+        const el = $('fbInboxCount');
+        if (el) el.textContent = (d.pending || 0) + ' 条待处理';
+      }).catch(() => {});
+    }
 
     const outBtn = $('logoutBtn');
     if (outBtn) {
@@ -1536,6 +1618,40 @@
     });
   }
 
+  async function openFeedbackInbox() {
+    let d;
+    try { d = await api('/api/feedback/inbox'); }
+    catch (e) { toast(e.message, 'bad'); return; }
+    if (!d.list.length) { toast('暂时没有反馈', 'ok'); return; }
+    openModal(`
+      <h3>反馈收件箱</h3>
+      <p class="modal-sub">待处理 ${d.pending} 条 · 回复后玩家会在「聊天 → 反馈」看到</p>
+      <div class="modal-body" style="max-height:56vh;overflow-y:auto">
+        ${d.list.map(f => `
+          <div class="glass panel" style="padding:14px">
+            <div class="row"><span>${esc(f.fromName)}</span><span style="font-size:11px;color:var(--muted)">${fmtTime(f.time)}</span></div>
+            ${f.contact ? `<div class="hint" style="margin:4px 0">联系方式：${esc(f.contact)}</div>` : ''}
+            <div class="item-body" style="font-size:13px;margin:8px 0">${esc(f.text)}</div>
+            ${f.status === 'done'
+              ? `<div class="warn-box" style="background:rgba(52,211,153,.08);border-color:rgba(52,211,153,.3);color:#bff5df">已回复：${esc(f.reply)}</div>`
+              : `<textarea id="fr_${f.id}" maxlength="500" placeholder="写下回复…" style="min-height:64px"></textarea>
+                 <button class="btn sm" data-reply="${f.id}" style="align-self:flex-end;margin-top:8px">处理并回复</button>`}
+          </div>`).join('')}
+      </div>
+      <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
+    `);
+    document.querySelectorAll('[data-reply]').forEach(b => b.addEventListener('click', async () => {
+      const id = b.dataset.reply;
+      const reply = (document.getElementById('fr_' + id) || {}).value || '';
+      if (!reply.trim()) return toast('请填写回复', 'bad');
+      try {
+        await api('/api/feedback/' + id + '/reply', { method: 'POST', body: { reply } });
+        toast('已处理并回复玩家', 'ok');
+        closeModal(); openFeedbackInbox();
+      } catch (e) { toast(e.message, 'bad'); }
+    }));
+  }
+
   async function openUserCard(id) {
     try {
       const data = await api('/api/users/' + id);
@@ -1611,6 +1727,7 @@
       <div class="glass panel" style="padding:10px;flex-direction:row;gap:8px;background:rgba(255,255,255,.03);backdrop-filter:blur(24px) saturate(190%);border-color:rgba(255,255,255,.08);border-radius:24px;backdrop-filter:blur(10px) saturate(180%)">
         <button class="mini" data-ctab="global">世界</button>
         <button class="mini" data-ctab="friends">好友</button>
+        <button class="mini" data-ctab="feedback">反馈</button>
       </div>
       <div id="chatBody"></div>
     `;
@@ -1623,6 +1740,7 @@
   function paintChat() {
     stopChat();
     if (chatTab === 'global') return paintGlobalChat();
+    if (chatTab === 'feedback') return renderFeedback();
     return paintFriends();
   }
 
@@ -1647,13 +1765,18 @@
         d.list.forEach(m => {
           chatAfter = Math.max(chatAfter, m.time);
           const mine = m.from === state.me.id;
+          const canRecall = mine && (Date.now() - m.time) < 60000;
           box.insertAdjacentHTML('beforeend', `
-            <div style="padding:8px 4px;border-bottom:1px solid rgba(255,255,255,.06)">
-              <div style="font-size:11.5px;color:var(--muted);margin-bottom:3px;display:flex;gap:8px;align-items:center">
-                <span>${mine ? '我' : esc(m.name)} · ${fmtTime(m.time)}</span>
-                ${state.me.isAdmin ? `<button class="mini red" data-delmsg="${esc(m.id)}" style="padding:2px 8px;font-size:10.5px">删除</button>` : ''}
+            <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
+              <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
+              <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
+                <div class="chat-meta">
+                  <span>${mine ? '我' : esc(m.name)} · ${fmtTime(m.time)}</span>
+                  ${canRecall ? `<button class="mini" data-recall="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">撤回</button>` : ''}
+                  ${state.me.isAdmin ? `<button class="mini red" data-delmsg="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">删除</button>` : ''}
+                </div>
+                <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
               </div>
-              <div style="font-size:13.5px;line-height:1.55;word-break:break-word">${esc(m.text)}</div>
             </div>`);
         });
         box.scrollTop = box.scrollHeight;
@@ -1671,6 +1794,12 @@
     $('chatSend').addEventListener('click', send);
     $('chatInput').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
     $('msgList').addEventListener('click', async (ev) => {
+      const rc = ev.target.closest('[data-recall]');
+      if (rc) {
+        try { await api('/api/chat/messages/' + rc.dataset.recall, { method: 'DELETE' }); toast('已撤回', 'ok'); chatAfter = 0; await load(); }
+        catch (e) { toast(e.message, 'bad'); }
+        return;
+      }
       const b = ev.target.closest('[data-delmsg]');
       if (!b) return;
       if (!confirm('确定删除这条公屏消息？')) return;
@@ -1763,50 +1892,115 @@
     }));
   }
 
-  let dmTimer = null;
-  async function openDM(id) {
-    let after = 0;
-    openModal(`
-      <h3>私聊</h3>
-      <div class="modal-body">
-        <div id="dmList" style="max-height:40vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px"></div>
-        <div class="row-input">
-          <input id="dmInput" maxlength="300" placeholder="输入消息…">
-          <button class="btn sm" id="dmSend">发送</button>
+  async function renderFeedback() {
+    stopChat();
+    $('chatBody').innerHTML = `
+      <div class="glass panel">
+        <div class="panel-title">意见反馈</div>
+        <div class="hint" style="margin:6px 0 10px">遇到 bug、想提建议，写给作者；处理结果会回到下面「我的反馈」</div>
+        <textarea id="fbText" maxlength="500" placeholder="描述你遇到的问题或建议（最多 500 字）"></textarea>
+        <div class="row-input" style="margin-top:10px">
+          <input id="fbContact" maxlength="80" placeholder="联系方式（选填，QQ/邮箱）">
+          <button class="btn sm" id="fbSend">提交反馈</button>
         </div>
       </div>
-      <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
-    `);
+      <div class="panel-title" style="padding:4px">我的反馈</div>
+      <div class="list" id="fbMine"><div class="empty">加载中…</div></div>`;
+
+    $('fbSend').addEventListener('click', async () => {
+      const text = $('fbText').value.trim();
+      if (!text) return toast('请填写反馈内容', 'bad');
+      try {
+        await api('/api/feedback', { method: 'POST', body: { text, contact: $('fbContact').value.trim() } });
+        $('fbText').value = ''; toast('反馈已提交', 'ok'); loadMine();
+      } catch (e) { toast(e.message, 'bad'); }
+    });
+
+    async function loadMine() {
+      try {
+        const d = await api('/api/feedback/mine');
+        if (state.page !== 'chat') return;
+        const box = $('fbMine');
+        if (!d.list.length) { box.innerHTML = '<div class="empty">还没有提交过反馈</div>'; return; }
+        box.innerHTML = d.list.map(f => `
+          <div class="glass item">
+            <div class="item-head">
+              <div class="item-title" style="font-size:13.5px">${f.status === 'done' ? '已处理' : '等待处理'}</div>
+              <div class="item-time">${fmtTime(f.time)}</div>
+            </div>
+            <div class="item-body" style="font-size:13px">${esc(f.text)}</div>
+            ${f.status === 'done' ? `<div class="warn-box" style="background:rgba(52,211,153,.08);border-color:rgba(52,211,153,.3);color:#bff5df">
+              <b style="display:block;margin-bottom:4px">作者回复</b>${esc(f.reply)}
+              <div style="margin-top:6px;font-size:11px;opacity:.7">${fmtTime(f.replyTime)}</div></div>` : ''}
+          </div>`).join('');
+      } catch (e) { /* 忽略 */ }
+    }
+    loadMine();
+  }
+
+  let dmTimer = null;
+  async function openDM(id) {
+    closeModal();
+    const old = document.getElementById('dmScreen');
+    if (old) old.remove();
+    const box = document.createElement('div');
+    box.id = 'dmScreen';
+    box.style.cssText = 'position:fixed;inset:0;z-index:95;background:#05070e;display:flex;flex-direction:column;padding:14px 14px 18px';
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 2px 12px">
+        <div style="font-size:16px;font-weight:800">私聊</div>
+        <button class="mini" id="dmBack" style="padding:8px 14px">返回</button>
+      </div>
+      <div id="dmList" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:2px;padding:6px 2px"></div>
+      <div class="row-input" style="margin-top:10px">
+        <input id="dmInput" maxlength="300" placeholder="输入消息…">
+        <button class="btn sm" id="dmSend">发送</button>
+      </div>`;
+    document.body.appendChild(box);
+    const listEl = box.querySelector('#dmList');
+    const input = box.querySelector('#dmInput');
+    let after = 0;
+    const close = () => { if (dmTimer) { clearInterval(dmTimer); dmTimer = null; } box.remove(); };
+    box.querySelector('#dmBack').addEventListener('click', close);
+
     const load = async () => {
       try {
         const d = await api('/api/chat/dm/' + id + '?after=' + after);
-        const box = $('dmList');
         d.list.forEach(m => {
           after = Math.max(after, m.time);
           const mine = m.from === state.me.id;
-          box.insertAdjacentHTML('beforeend', `
-            <div style="align-self:${mine ? 'flex-end' : 'flex-start'};max-width:85%;
-                        background:${mine ? 'rgba(91,140,255,.28)' : 'rgba(255,255,255,.08)'};
-                        padding:8px 12px;border-radius:12px;font-size:13.5px;word-break:break-word">
-              ${esc(m.text)}
+          const canRecall = mine && (Date.now() - m.time) < 60000;
+          listEl.insertAdjacentHTML('beforeend', `
+            <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
+              <div class="chat-avatar">${avatarHtml(m.avatar)}</div>
+              <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
+                <div class="chat-meta">
+                  <span>${mine ? '我' : esc(m.name)} · ${fmtTime(m.time)}</span>
+                  ${canRecall ? `<button class="mini" data-recall="${esc(m.id)}" style="padding:1px 7px;font-size:10.5px">撤回</button>` : ''}
+                </div>
+                <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
+              </div>
             </div>`);
         });
-        if (d.list.length) box.scrollTop = box.scrollHeight;
+        if (d.list.length) listEl.scrollTop = listEl.scrollHeight;
       } catch (e) {}
     };
     const send = async () => {
-      const text = $('dmInput').value.trim();
+      const text = input.value.trim();
       if (!text) return;
-      try { await api('/api/chat/dm/' + id, { method: 'POST', body: { text } }); $('dmInput').value = ''; await load(); }
+      try { await api('/api/chat/dm/' + id, { method: 'POST', body: { text } }); input.value = ''; await load(); }
       catch (e) { toast(e.message, 'bad'); }
     };
-    $('dmSend').addEventListener('click', send);
-    $('dmInput').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+    box.querySelector('#dmSend').addEventListener('click', send);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+    listEl.addEventListener('click', async (ev) => {
+      const rc = ev.target.closest('[data-recall]');
+      if (!rc) return;
+      try { await api('/api/chat/messages/' + rc.dataset.recall, { method: 'DELETE' }); after = 0; listEl.innerHTML = ''; await load(); }
+      catch (e) { toast(e.message, 'bad'); }
+    });
     load();
-    if (dmTimer) clearInterval(dmTimer);
     dmTimer = setInterval(load, 4000);
-    const origClose = closeModal;
-    closeModal = function () { if (dmTimer) { clearInterval(dmTimer); dmTimer = null; } origClose(); };
   }
 
   /* ---------- 管理员后台 ---------- */
