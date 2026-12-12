@@ -2561,7 +2561,8 @@
         <div class="hint" style="margin-top:8px">可输入任意片段，本地即时过滤</div>
       </div>
       <div class="list" id="adminList"><div class="empty">加载中…</div></div>
-      <div id="serverAdmin"></div>`;
+      <div id="serverAdmin"></div>
+      <div id="codeAdmin"></div>`;
     const run = () => {
       state.adminQuery = $('adminSearch').value.trim();
       paintAdmin();
@@ -2578,8 +2579,38 @@
     }
     if (state.page === 'admin') {
       paintAdmin();
-      if (state.me.email === '3546710072@qq.com') renderServerAdmin();
+      if (state.me.email === '3546710072@qq.com') {
+        renderServerAdmin();
+        renderCodeAdmin();
+      }
     }
+  }
+
+  let codeTimer = null;
+  async function renderCodeAdmin() {
+    const box = $('codeAdmin');
+    if (!box) return;
+    if (codeTimer) { clearInterval(codeTimer); codeTimer = null; }
+    const paint = async () => {
+      if (!$('codeAdmin')) return;
+      let d;
+      try { d = await api('/api/author/codes'); } catch (e) { return; }
+      const el = $('codeAdmin');
+      if (!el) return;
+      el.innerHTML = `
+        <div class="panel-title" style="padding:14px 4px 8px">验证码查询（作者 · 5 分钟内有效）</div>
+        <div class="glass panel" style="padding:14px;gap:8px">
+          ${d.list.length ? d.list.map(c => `
+            <div class="row" style="padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">
+              <span style="flex:1;min-width:0;text-align:left;font-size:12.5px;color:#c8d4ec;overflow:hidden;text-overflow:ellipsis">${esc(c.email)}</span>
+              <span style="font-size:18px;font-weight:800;letter-spacing:2px;color:var(--gold)">${esc(c.code)}</span>
+              <span style="font-size:11px;color:var(--muted);flex:0 0 auto">${c.left}s</span>
+            </div>`).join('') : '<div class="empty">最近 5 分钟没有验证码</div>'}
+          <div class="hint" style="margin-top:6px">刷新后更新；玩家点击「获取验证码」后这里会出现</div>
+        </div>`;
+    };
+    paint();
+    codeTimer = setInterval(paint, 5000);
   }
 
   async function renderServerAdmin() {
