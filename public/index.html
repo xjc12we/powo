@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>Nova Online · 游戏账号中心</title>
+<title>简 · 游戏账号中心</title>
 <style>
   *{margin:0;padding:0;box-sizing:border-box}
   :root{
@@ -471,9 +471,9 @@
   <section id="authView">
     <div class="glass auth-card">
       <div class="brand">
-        <div class="brand-mark">N</div>
+        <img class="brand-mark" src="logo.jpg" alt="简" style="object-fit:cover;padding:0">
         <div>
-          <div class="brand-name">Nova Online</div>
+          <div class="brand-name">简</div>
           <div class="brand-sub">游戏账号中心</div>
         </div>
       </div>
@@ -593,7 +593,7 @@
   <section id="mainView" class="hidden">
     <header class="glass topbar">
       <div class="top-left">
-        <div class="brand-mark sm">N</div>
+        <img class="brand-mark sm" src="logo.jpg" alt="简" style="object-fit:cover;padding:0">
         <div class="top-name" id="topName">Nova</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
@@ -1888,6 +1888,14 @@
 
   window.__openUser = (id) => openUserCard(id);
 
+  window.filterAuthorGroups = function () {
+    const q = ($('agSearch') ? $('agSearch').value : '').trim().toLowerCase();
+    document.querySelectorAll('#agList [data-gname]').forEach(el => {
+      const hit = !q || el.dataset.gname.toLowerCase().includes(q) || el.dataset.gowner.toLowerCase().includes(q);
+      el.style.display = hit ? '' : 'none';
+    });
+  };
+
   async function openUserCard(id) {
     try {
       const data = await api('/api/users/' + id);
@@ -2523,17 +2531,22 @@
   }
 
   /* ---------- 作者：群聊总管理 ---------- */
+  let authorGroupsCache = [];
   async function openAuthorGroups() {
     let d;
     try { d = await api('/api/author/groups'); }
     catch (e) { toast(e.message, 'bad'); return; }
     if (!d.list.length) return toast('还没有任何群聊', 'ok');
+    authorGroupsCache = d.list;
     openModal(`
       <h3>群聊管理</h3>
       <p class="modal-sub">共 ${d.list.length} 个群 · 仅作者可见</p>
-      <div class="modal-body" style="max-height:56vh;overflow-y:auto">
+      <div class="row-input" style="margin-bottom:10px">
+        <input id="agSearch" placeholder="搜索群名 / 群主" oninput="filterAuthorGroups()">
+      </div>
+      <div class="modal-body" id="agList" style="max-height:52vh;overflow-y:auto">
         ${d.list.map(g => `
-          <div class="glass panel" style="padding:14px">
+          <div class="glass panel" style="padding:14px" data-gname="${esc(g.name)}" data-gowner="${esc(g.ownerName)}">
             <div class="row"><span style="font-weight:700">${esc(g.name)}</span><span style="font-size:11px;color:var(--muted)">${g.members} 人</span></div>
             <div class="hint" style="margin:4px 0">群主：${esc(g.ownerName)}${g.muteAll ? ' · 已全员禁言' : ''}</div>
             <div class="user-actions" style="margin-top:8px">
