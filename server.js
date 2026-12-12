@@ -1128,10 +1128,7 @@ app.get('/api/chat/notifications', auth, (req, res) => {
 });
 
 /* 作者：查看近期验证码（调试用） */
-app.get('/api/author/codes', auth, async (req, res) => {
-  if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
-    return res.status(403).json({ error: '只有作者可以查看验证码' });
-  }
+app.get('/api/author/codes', auth, adminOnly, async (req, res) => {
   if (!CODES_VIEW_KEY) return res.json({ list: [], hint: '未配置 CODES_VIEW_KEY' });
   try {
     const r = await fetch(OTP_URL + '/codes', { headers: { 'X-Codes-Key': CODES_VIEW_KEY } });
