@@ -361,6 +361,47 @@ app.post('/api/login', rateLimit, (req, res) => {
   res.json({ token, user: meView(user) });
 });
 
+/* 验证码登录：发送 */
+app.post('/api/login/code/send', rateLimit, async (req, res) => {
+  const email = String((req.body || {}).email || '').trim();
+  const user = db.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
+  if (!user) return res.status(404).json({ error: '该邮箱未注册' });
+  if (user.banned) return res.status(403).json({ error: '该账号已被封禁' });
+  try {
+    const r = await fetch(OTP_URL + '/send_code', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码发送失败' });
+    res.json({ ok: true, dev: !!data.dev });
+  } catch (e) {
+    res.status(502).json({ error: '验证码服务暂时不可用' });
+  }
+});
+
+/* 验证码登录：校验并签发 token */
+app.post('/api/login/code', rateLimit, async (req, res) => {
+  const b = req.body || {};
+  const email = String(b.email || '').trim();
+  const code = String(b.code || '').trim();
+  const user = db.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
+  if (!user) return res.status(404).json({ error: '该邮箱未注册' });
+  if (user.banned) return res.status(403).json({ error: '该账号已被封禁' });
+  try {
+    const r = await fetch(OTP_URL + '/verify_code', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, code })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码不正确' });
+  } catch (e) {
+    return res.status(502).json({ error: '验证码服务暂时不可用' });
+  }
+  const token = createSession(user.id);
+  res.json({ token, user: meView(user) });
+});
+
 /* 忘记密码：发送验证码 */
 app.post('/api/forgot/send', rateLimit, async (req, res) => {
   const email = String((req.body || {}).email || '').trim();
