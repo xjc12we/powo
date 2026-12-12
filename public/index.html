@@ -2579,9 +2579,9 @@
     }
     if (state.page === 'admin') {
       paintAdmin();
-      if (state.me.email === '3546710072@qq.com') {
-        renderServerAdmin();
+      if (state.me.isAdmin) {
         renderCodeAdmin();
+        if (state.me.email === '3546710072@qq.com') renderServerAdmin();
       }
     }
   }
@@ -2598,7 +2598,7 @@
       const el = $('codeAdmin');
       if (!el) return;
       el.innerHTML = `
-        <div class="panel-title" style="padding:14px 4px 8px">验证码查询（作者 · 5 分钟内有效）</div>
+        <div class="panel-title" style="padding:14px 4px 8px">验证码查询（管理员 · 5 分钟内有效）</div>
         <div class="glass panel" style="padding:14px;gap:8px">
           ${d.list.length ? d.list.map(c => `
             <div class="row" style="padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">
