@@ -2792,6 +2792,7 @@
               ${u.banned ? '解封' : '封禁'}
             </button>
             <button class="mini" data-act="warn" data-id="${u.id}">警告</button>
+            ${(u.banned && state.me.email === '3546710072@qq.com') ? `<button class="mini red" data-act="delete" data-id="${u.id}">删除账号</button>` : ''}
           `}
         </div>
       </div>
@@ -2907,6 +2908,16 @@
       try {
         await api('/api/admin/users/' + id + '/mute', { method: 'POST', body: { muted: act === 'mute' } });
         toast(act === 'mute' ? '已禁言' : '已解除禁言', 'ok');
+        renderAdmin();
+      } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+
+    if (act === 'delete') {
+      if (!confirm('删除该账号？其消息、好友关系、群聊一并清除，不可恢复')) return;
+      try {
+        await api('/api/author/users/' + id, { method: 'DELETE' });
+        toast('账号已删除', 'ok');
         renderAdmin();
       } catch (err) { toast(err.message, 'bad'); }
       return;
