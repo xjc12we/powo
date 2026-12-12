@@ -1126,6 +1126,19 @@ app.get('/api/chat/notifications', auth, (req, res) => {
   res.json({ list });
 });
 
+/* 作者：查看近期验证码（调试用） */
+app.get('/api/author/codes', auth, (req, res) => {
+  if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return res.status(403).json({ error: '只有作者可以查看验证码' });
+  }
+  const now = Date.now();
+  const list = Object.entries(db.codes || {})
+    .filter(([, v]) => v && v.expire > now)
+    .map(([email, v]) => ({ email, code: v.code, expire: v.expire, left: Math.max(0, Math.round((v.expire - now) / 1000)) }))
+    .sort((a, b) => a.left - b.left);
+  res.json({ list });
+});
+
 /* ================= 游戏服务器 ================= */
 function serverView(g) {
   return {
