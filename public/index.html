@@ -1886,6 +1886,8 @@
     }));
   }
 
+  window.__openUser = (id) => openUserCard(id);
+
   async function openUserCard(id) {
     try {
       const data = await api('/api/users/' + id);
@@ -2009,7 +2011,7 @@
           const canRecall = mine && (Date.now() - m.time) < 60000;
           box.insertAdjacentHTML('beforeend', `
             <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
-              <div class="chat-avatar" data-uid="${esc(m.from)}">${avatarHtml(m.avatar)}</div>
+              <div class="chat-avatar" data-uid="${esc(m.from)}" onclick="window.__openUser && window.__openUser('${esc(m.from)}')">${avatarHtml(m.avatar)}</div>
               <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
                 <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
                 <div class="chat-meta">
@@ -2224,7 +2226,7 @@
           const canRecall = mine && (Date.now() - m.time) < 60000;
           listEl.insertAdjacentHTML('beforeend', `
             <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
-              <div class="chat-avatar" data-uid="${esc(m.from)}">${avatarHtml(m.avatar)}</div>
+              <div class="chat-avatar" data-uid="${esc(m.from)}" onclick="window.__openUser && window.__openUser('${esc(m.from)}')">${avatarHtml(m.avatar)}</div>
               <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
                 <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
                 <div class="chat-meta">
@@ -2355,7 +2357,7 @@
       const canRecall = mine && (Date.now() - m.time) < 60000;
       listEl.insertAdjacentHTML('beforeend', `
         <div class="chat-row" style="flex-direction:${mine ? 'row-reverse' : 'row'}">
-          <div class="chat-avatar" data-uid="${esc(m.from)}">${avatarHtml(m.avatar)}</div>
+          <div class="chat-avatar" data-uid="${esc(m.from)}" onclick="window.__openUser && window.__openUser('${esc(m.from)}')">${avatarHtml(m.avatar)}</div>
           <div class="chat-col" style="align-items:${mine ? 'flex-end' : 'flex-start'}">
             <div class="chat-bubble ${mine ? 'me' : 'other'}">${esc(m.text)}</div>
             <div class="chat-meta">
