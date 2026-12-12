@@ -1211,6 +1211,36 @@ app.delete('/api/author/servers/:id', auth, (req, res) => {
   res.json({ ok: true });
 });
 
+/* 作者：删除账号（需先封禁） */
+app.delete('/api/author/users/:id', auth, (req, res) => {
+  if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return res.status(403).json({ error: '只有作者可以删除账号' });
+  }
+  const target = db.users.find(u => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  if (String(target.email || '').toLowerCase() === ADMIN_EMAIL) {
+    return res.status(400).json({ error: '不能删除作者账号' });
+  }
+  if (!target.banned) return res.status(400).json({ error: '请先封禁该账号再删除' });
+
+  const id = target.id;
+  db.users = db.users.filter(u => u.id !== id);
+  db.feedback = db.feedback.filter(f => f.from !== id);
+  db.groups.forEach(g => {
+    g.members = (g.members || []).filter(x => x !== id);
+    g.admins = (g.admins || []).filter(x => x !== id);
+  });
+  db.groups = db.groups.filter(g => g.ownerId !== id);
+  db.messages = db.messages.filter(m => m.from !== id);
+  db.users.forEach(u => {
+    u.friends = (u.friends || []).filter(x => x !== id);
+    u.blocked = (u.blocked || []).filter(x => x !== id);
+    u.friendRequests = (u.friendRequests || []).filter(r => r.from !== id);
+  });
+  saveDB();
+  res.json({ ok: true });
+});
+
 /* ================= 作者专属：提拔管理员 ================= */
 app.post('/api/author/users/:id/role', auth, (req, res) => {
   if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
