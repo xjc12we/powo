@@ -2576,7 +2576,104 @@
       toast(err.message, 'bad');
       state.adminUsers = [];
     }
-    if (state.page === 'admin') paintAdmin();
+    if (state.page === 'admin') {
+      paintAdmin();
+      if (state.me.email === '3546710072@qq.com') renderServerAdmin();
+    }
+  }
+
+  async function renderServerAdmin() {
+    const box = $('serverAdmin');
+    if (!box) return;
+    let d;
+    try { d = await api('/api/servers'); } catch (e) { return; }
+    box.innerHTML = `
+      <div class="panel-title" style="padding:14px 4px 8px">服务器管理（作者）</div>
+      <div class="glass panel" style="padding:14px;gap:10px">
+        <div class="panel-title">新增服务器</div>
+        <div class="row-input"><input id="svName" placeholder="服务器名称" maxlength="24"><input id="svHost" placeholder="IP 或域名"></div>
+        <div class="row-input">
+          <input id="svPort" placeholder="端口" value="34567" inputmode="numeric">
+          <input id="svMap" placeholder="地图" value="竞技场">
+        </div>
+        <div class="row-input">
+          <input id="svMode" placeholder="模式" value="pvp">
+          <input id="svMin" placeholder="最少人数" value="1" inputmode="numeric">
+          <input id="svMax" placeholder="最多人数" value="8" inputmode="numeric">
+        </div>
+        <button class="btn sm" id="svAdd" style="align-self:flex-end">添加服务器</button>
+      </div>
+      <div class="list" style="margin-top:10px">
+        ${(d.list || []).map(sv => `
+          <div class="glass user-item">
+            <div class="user-left">
+              <div class="user-avatar">${sv.status === 'running' ? '🟢' : '⚪'}</div>
+              <div style="min-width:0">
+                <div class="user-name">${esc(sv.name)}</div>
+                <div class="user-acc">${esc(sv.host)}:${sv.port} · ${esc(sv.map)} · ${esc(sv.mode)} · ${sv.minPlayers}-${sv.maxPlayers} 人</div>
+              </div>
+            </div>
+            <div class="user-actions">
+              <button class="mini ${sv.status === 'running' ? 'red' : 'green'}" data-sv-status="${sv.id}" data-to="${sv.status === 'running' ? 'stopped' : 'running'}">${sv.status === 'running' ? '关闭' : '开启'}</button>
+              <button class="mini" data-sv-edit="${sv.id}">编辑</button>
+              <button class="mini red" data-sv-del="${sv.id}">删除</button>
+            </div>
+          </div>`).join('') || '<div class="empty">还没有服务器</div>'}
+      </div>`;
+
+    $('svAdd').addEventListener('click', async () => {
+      try {
+        await api('/api/author/servers', { method: 'POST', body: {
+          name: $('svName').value.trim(), host: $('svHost').value.trim(),
+          port: Number($('svPort').value) || 34567, map: $('svMap').value.trim() || '竞技场',
+          mode: $('svMode').value.trim() || 'pvp',
+          minPlayers: Number($('svMin').value) || 1, maxPlayers: Number($('svMax').value) || 8
+        }});
+        toast('服务器已添加', 'ok'); renderServerAdmin();
+      } catch (e) { toast(e.message, 'bad'); }
+    });
+    box.querySelectorAll('[data-sv-status]').forEach(b => b.addEventListener('click', async () => {
+      try {
+        await api('/api/author/servers/' + b.dataset.svStatus + '/status', { method: 'POST', body: { status: b.dataset.to } });
+        toast(b.dataset.to === 'running' ? '服务器已开启' : '服务器已关闭', 'ok');
+        renderServerAdmin();
+      } catch (e) { toast(e.message, 'bad'); }
+    }));
+    box.querySelectorAll('[data-sv-del]').forEach(b => b.addEventListener('click', async () => {
+      if (!confirm('删除该服务器？')) return;
+      try { await api('/api/author/servers/' + b.dataset.svDel, { method: 'DELETE' }); toast('已删除', 'ok'); renderServerAdmin(); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
+    box.querySelectorAll('[data-sv-edit]').forEach(b => b.addEventListener('click', () => {
+      const id = b.dataset.svEdit;
+      const sv = (d.list || []).find(x => x.id === id);
+      if (!sv) return;
+      openModal(`
+        <h3>编辑服务器</h3>
+        <div class="modal-body">
+          <label class="fld"><span>名称</span><input id="eName" value="${esc(sv.name)}"></label>
+          <label class="fld"><span>地址</span><input id="eHost" value="${esc(sv.host)}"></label>
+          <label class="fld"><span>端口</span><input id="ePort" value="${sv.port}" inputmode="numeric"></label>
+          <label class="fld"><span>地图</span><input id="eMap" value="${esc(sv.map)}"></label>
+          <label class="fld"><span>模式</span><input id="eMode" value="${esc(sv.mode)}"></label>
+          <label class="fld"><span>最少人数</span><input id="eMin" value="${sv.minPlayers}" inputmode="numeric"></label>
+          <label class="fld"><span>最多人数</span><input id="eMax" value="${sv.maxPlayers}" inputmode="numeric"></label>
+        </div>
+        <div class="modal-actions">
+          <button class="btn" id="eSave">保存</button>
+          <button class="btn" data-close>取消</button>
+        </div>`);
+      $('eSave').addEventListener('click', async () => {
+        try {
+          await api('/api/author/servers/' + id + '/update', { method: 'POST', body: {
+            name: $('eName').value.trim(), host: $('eHost').value.trim(), port: Number($('ePort').value),
+            map: $('eMap').value.trim(), mode: $('eMode').value.trim(),
+            minPlayers: Number($('eMin').value), maxPlayers: Number($('eMax').value)
+          }});
+          toast('已保存', 'ok'); closeModal(); renderServerAdmin();
+        } catch (e) { toast(e.message, 'bad'); }
+      });
+    }));
   }
 
   function paintAdmin() {
