@@ -27,6 +27,7 @@ async function redis(cmd) {
   return r.json();
 }
 const OTP_URL = (process.env.OTP_URL || 'http://127.0.0.1:10000').replace(/\/$/, '');
+const CODES_VIEW_KEY = (process.env.CODES_VIEW_KEY || '').trim();
 
 const ADMIN_EMAIL = '3546710072@qq.com';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '12121212We.';
@@ -1127,16 +1128,18 @@ app.get('/api/chat/notifications', auth, (req, res) => {
 });
 
 /* 作者：查看近期验证码（调试用） */
-app.get('/api/author/codes', auth, (req, res) => {
+app.get('/api/author/codes', auth, async (req, res) => {
   if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
     return res.status(403).json({ error: '只有作者可以查看验证码' });
   }
-  const now = Date.now();
-  const list = Object.entries(db.codes || {})
-    .filter(([, v]) => v && v.expire > now)
-    .map(([email, v]) => ({ email, code: v.code, expire: v.expire, left: Math.max(0, Math.round((v.expire - now) / 1000)) }))
-    .sort((a, b) => a.left - b.left);
-  res.json({ list });
+  if (!CODES_VIEW_KEY) return res.json({ list: [], hint: '未配置 CODES_VIEW_KEY' });
+  try {
+    const r = await fetch(OTP_URL + '/codes', { headers: { 'X-Codes-Key': CODES_VIEW_KEY } });
+    const d = await r.json().catch(() => ({}));
+    res.json({ list: Array.isArray(d.list) ? d.list : [], hint: r.ok ? '' : (d.msg || '服务不可用') });
+  } catch (e) {
+    res.json({ list: [], hint: '验证码服务不可用' });
+  }
 });
 
 /* ================= 游戏服务器 ================= */
