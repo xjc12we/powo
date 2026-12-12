@@ -1905,6 +1905,10 @@
               </div>
             </div>
           </div>
+          ${u.bio ? `<div class="glass panel" style="padding:16px">
+            <div class="panel-title">简介</div>
+            <div style="font-size:13px;line-height:1.65;color:#c8d4ec;margin-top:6px;word-break:break-word">${esc(u.bio)}</div>
+          </div>` : ''}
           <div class="glass panel" style="padding:16px">
             <div class="row"><span>K / D</span><span style="font-weight:800">${u.kd}</span></div>
             <div class="row"><span>击杀</span><span>${s.kills}</span></div>
@@ -2812,6 +2816,10 @@
               ${u.banned ? '已封禁' : '正常'}</span></div>
             ${u.banned && u.banReason ? `<div class="row"><span>封禁原因</span><span>${esc(u.banReason)}</span></div>` : ''}
           </div>
+          ${u.bio ? `<div class="glass panel" style="padding:16px">
+            <div class="panel-title">简介</div>
+            <div style="font-size:13px;line-height:1.65;color:#c8d4ec;margin-top:6px;word-break:break-word">${esc(u.bio)}</div>
+          </div>` : ''}
           <div class="glass panel" style="padding:16px">
             <div class="row"><span>K / D</span><span style="font-weight:800">${u.kd}</span></div>
             <div class="row"><span>击杀数</span><span>${u.stats.kills}</span></div>
