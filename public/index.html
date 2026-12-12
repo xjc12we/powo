@@ -597,6 +597,8 @@
         <div class="top-name" id="topName">Nova</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
+        <button class="avatar-btn" id="topServers" title="服务器管理" style="display:none">🖥️</button>
+        <button class="avatar-btn" id="topCodes" title="验证码查看" style="display:none">🔑</button>
         <button class="avatar-btn" id="topSettings" title="设置">⚙️</button>
         <button class="avatar-btn" id="topAvatar" title="个人信息">🎮</button>
       </div>
@@ -1341,12 +1343,26 @@
     } catch (e) {}
   }
 
+  function bindTopAdminButtons() {
+    const sBtn = $('topServers');
+    const cBtn = $('topCodes');
+    if (sBtn) {
+      sBtn.style.display = (state.me.email === '3546710072@qq.com') ? 'grid' : 'none';
+      sBtn.onclick = () => openAdminScreen('servers');
+    }
+    if (cBtn) {
+      cBtn.style.display = state.me.isAdmin ? 'grid' : 'none';
+      cBtn.onclick = () => openAdminScreen('codes');
+    }
+  }
+
   function renderTop() {
     const me = state.me;
     $('topName').innerHTML = (me.isAdmin
       ? '<span class="gold-text">' + esc(me.nickname) + '</span>'
       : esc(me.nickname));
     $('topAvatar').innerHTML = avatarHtml(me.avatar);
+    bindTopAdminButtons();
   }
 
   function renderPage(page) {
@@ -2560,9 +2576,7 @@
         </div>
         <div class="hint" style="margin-top:8px">可输入任意片段，本地即时过滤</div>
       </div>
-      <div class="list" id="adminList"><div class="empty">加载中…</div></div>
-      <div id="serverAdmin"></div>
-      <div id="codeAdmin"></div>`;
+      <div class="list" id="adminList"><div class="empty">加载中…</div></div>`;
     const run = () => {
       state.adminQuery = $('adminSearch').value.trim();
       paintAdmin();
@@ -2577,25 +2591,19 @@
       toast(err.message, 'bad');
       state.adminUsers = [];
     }
-    if (state.page === 'admin') {
-      paintAdmin();
-      if (state.me.isAdmin) {
-        renderCodeAdmin();
-        if (state.me.email === '3546710072@qq.com') renderServerAdmin();
-      }
-    }
+    if (state.page === 'admin') paintAdmin();
   }
 
   let codeTimer = null;
-  async function renderCodeAdmin() {
-    const box = $('codeAdmin');
+  async function renderCodeAdmin(containerId = 'codeAdmin') {
+    const box = $(containerId);
     if (!box) return;
     if (codeTimer) { clearInterval(codeTimer); codeTimer = null; }
     const paint = async () => {
-      if (!$('codeAdmin')) return;
+      if (!$(containerId)) return;
       let d;
       try { d = await api('/api/author/codes'); } catch (e) { return; }
-      const el = $('codeAdmin');
+      const el = $(containerId);
       if (!el) return;
       el.innerHTML = `
         <div class="panel-title" style="padding:14px 4px 8px">验证码查询（管理员 · 5 分钟内有效）</div>
@@ -2613,8 +2621,8 @@
     codeTimer = setInterval(paint, 5000);
   }
 
-  async function renderServerAdmin() {
-    const box = $('serverAdmin');
+  async function renderServerAdmin(containerId = 'serverAdmin') {
+    const box = $(containerId);
     if (!box) return;
     let d;
     try { d = await api('/api/servers'); } catch (e) { return; }
@@ -2660,19 +2668,19 @@
           mode: $('svMode').value.trim() || 'pvp',
           minPlayers: Number($('svMin').value) || 1, maxPlayers: Number($('svMax').value) || 8
         }});
-        toast('服务器已添加', 'ok'); renderServerAdmin();
+        toast('服务器已添加', 'ok'); renderServerAdmin(containerId);
       } catch (e) { toast(e.message, 'bad'); }
     });
     box.querySelectorAll('[data-sv-status]').forEach(b => b.addEventListener('click', async () => {
       try {
         await api('/api/author/servers/' + b.dataset.svStatus + '/status', { method: 'POST', body: { status: b.dataset.to } });
         toast(b.dataset.to === 'running' ? '服务器已开启' : '服务器已关闭', 'ok');
-        renderServerAdmin();
+        renderServerAdmin(containerId);
       } catch (e) { toast(e.message, 'bad'); }
     }));
     box.querySelectorAll('[data-sv-del]').forEach(b => b.addEventListener('click', async () => {
       if (!confirm('删除该服务器？')) return;
-      try { await api('/api/author/servers/' + b.dataset.svDel, { method: 'DELETE' }); toast('已删除', 'ok'); renderServerAdmin(); }
+      try { await api('/api/author/servers/' + b.dataset.svDel, { method: 'DELETE' }); toast('已删除', 'ok'); renderServerAdmin(containerId); }
       catch (e) { toast(e.message, 'bad'); }
     }));
     box.querySelectorAll('[data-sv-edit]').forEach(b => b.addEventListener('click', () => {
@@ -2701,10 +2709,30 @@
             map: $('eMap').value.trim(), mode: $('eMode').value.trim(),
             minPlayers: Number($('eMin').value), maxPlayers: Number($('eMax').value)
           }});
-          toast('已保存', 'ok'); closeModal(); renderServerAdmin();
+          toast('已保存', 'ok'); closeModal(); renderServerAdmin(containerId);
         } catch (e) { toast(e.message, 'bad'); }
       });
     }));
+  }
+
+  function openAdminScreen(kind) {
+    const old = document.getElementById('adminScreen');
+    if (old) old.remove();
+    const isServers = kind === 'servers';
+    const box = document.createElement('div');
+    box.id = 'adminScreen';
+    box.style.cssText = 'position:fixed;inset:0;z-index:90;background:#05070e;display:flex;flex-direction:column;padding:14px 14px 18px';
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;gap:10px;padding:2px 0 12px">
+        <button class="mini" id="asBack" style="flex:0 0 auto;padding:8px 12px">←</button>
+        <div style="flex:1;font-size:16px;font-weight:800">${isServers ? '服务器管理' : '验证码查看'}</div>
+      </div>
+      <div id="asBody" style="flex:1;overflow-y:auto"></div>`;
+    document.body.appendChild(box);
+    const close = () => box.remove();
+    box.querySelector('#asBack').addEventListener('click', close);
+    if (isServers) renderServerAdmin('asBody');
+    else renderCodeAdmin('asBody');
   }
 
   function paintAdmin() {
