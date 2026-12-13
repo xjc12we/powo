@@ -1408,7 +1408,7 @@ app.delete('/api/author/reports/:id', auth, adminOnly, (req, res) => {
 app.get('/api/mails', auth, (req, res) => {
   ensureSocial();
   const me = req.user.id;
-  const list = db.mails.filter(m => m.to === 'all' || m.to === me)
+  const list = db.mails.filter(m => (m.to === 'all' || m.to === me) && m.senderId !== me)
     .sort((a, b) => b.createdAt - a.createdAt)
     .map(m => ({
       id: m.id, title: m.title, body: m.body, createdAt: m.createdAt,
@@ -1430,8 +1430,8 @@ app.post('/api/mails/:id/read', auth, (req, res) => {
 
 app.post('/api/author/mail', auth, (req, res) => {
   ensureSocial();
-  if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
-    return res.status(403).json({ error: '只有作者可以发送邮件' });
+  if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL && !req.user.isAdmin) {
+    return res.status(403).json({ error: '只有作者和管理员可以发送邮件' });
   }
   const b = req.body || {};
   const title = String(b.title || '').trim();
@@ -1441,9 +1441,10 @@ app.post('/api/author/mail', auth, (req, res) => {
   if (to !== 'all') {
     const target = db.users.find(u => u.id === to || (u.account || '').toLowerCase() === to.toLowerCase() || u.nickname === to);
     if (!target) return res.status(404).json({ error: '收件玩家不存在' });
+    if (target.id === req.user.id) return res.status(400).json({ error: '不能给自己发送邮件' });
     to = target.id;
   }
-  db.mails.push({ id: uid6(), to, title, body, createdAt: Date.now(), readBy: {} });
+  db.mails.push({ id: uid6(), to, title, body, createdAt: Date.now(), readBy: {}, senderId: req.user.id });
   saveDB();
   res.json({ ok: true });
 });
@@ -1455,7 +1456,7 @@ app.get('/api/badges', auth, (req, res) => {
     reports = db.reportTickets.filter(t => t.status === 'open').length;
   }
   const me = req.user.id;
-  const mails = db.mails.filter(m => (m.to === 'all' || m.to === me) && !(m.readBy && m.readBy[me])).length;
+  const mails = db.mails.filter(m => (m.to === 'all' || m.to === me) && m.senderId !== me && !(m.readBy && m.readBy[me])).length;
   res.json({ reports, mails });
 });
 
