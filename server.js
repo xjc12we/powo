@@ -1287,6 +1287,16 @@ function ensureSocial() {
   if (!Array.isArray(db.reports)) db.reports = [];
   if (!Array.isArray(db.reportTickets)) db.reportTickets = [];
   if (!Array.isArray(db.mails)) db.mails = [];
+  // 已受理工单 3 天后自动删除
+  const cutoff = Date.now() - 3 * 24 * 60 * 60 * 1000;
+  const stale = db.reportTickets.filter(t => t.status === 'done' && (t.handledAt || t.createdAt) < cutoff);
+  if (stale.length) {
+    const ids = new Set(stale.map(t => t.id));
+    db.reportTickets = db.reportTickets.filter(t => !ids.has(t.id));
+    const reportIds = new Set(stale.flatMap(t => t.reportIds || []));
+    db.reports = db.reports.filter(r => !reportIds.has(r.id));
+    saveDB();
+  }
 }
 
 function uid6() { return Math.random().toString(36).slice(2, 8); }
@@ -1334,8 +1344,9 @@ app.get('/api/author/reports', auth, adminOnly, (req, res) => {
       const u = db.users.find(x => x.id === id);
       return u ? u.nickname : '已注销';
     });
+    const hasInsult = rs.some(r => r.reason === '语言侮辱骚扰');
     return {
-      id: t.id, status: t.status, createdAt: t.createdAt,
+      id: t.id, status: t.status, createdAt: t.createdAt, hasInsult: hasInsult,
       target: { id: target.id, nickname: target.nickname, account: target.account || '', avatar: target.avatar || null },
       reporters, reasons: rs.map(r => ({ reason: r.reason, detail: r.detail })),
       count: reporters.length
@@ -1361,6 +1372,37 @@ app.post('/api/author/reports/:id/handle', auth, adminOnly, (req, res) => {
   });
   saveDB();
   res.json({ ok: true, notified: reporters.length });
+});
+
+app.get('/api/author/reports/:id/chat', auth, adminOnly, (req, res) => {
+  const t = db.reportTickets.find(x => x.id === req.params.id);
+  if (!t) return res.status(404).json({ error: '工单不存在' });
+  const targetId = t.targetId;
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  const groupsOf = db.groups.filter(g => (g.members || []).includes(targetId));
+  const gname = {};
+  db.groups.forEach(g => gname[g.id] = g.name);
+  const list = db.messages.filter(m => {
+    if (m.time < cutoff) return false;
+    if (m.from === targetId) return true;
+    if (m.to === targetId) return true;
+    if (m.gid && groupsOf.some(g => g.id === m.gid)) return true;
+    return false;
+  }).slice(-200).map(m => ({
+    from: m.from, name: m.name, text: m.text, time: m.time,
+    context: m.gid ? ('群聊 · ' + (gname[m.gid] || '未知群')) : (m.to ? '私聊' : '世界聊天')
+  }));
+  res.json({ list });
+});
+
+app.delete('/api/author/reports/:id', auth, adminOnly, (req, res) => {
+  const t = db.reportTickets.find(x => x.id === req.params.id);
+  if (!t) return res.status(404).json({ error: '工单不存在' });
+  const ids = new Set(t.reportIds || []);
+  db.reportTickets = db.reportTickets.filter(x => x.id !== t.id);
+  db.reports = db.reports.filter(r => !ids.has(r.id));
+  saveDB();
+  res.json({ ok: true });
 });
 
 app.get('/api/mails', auth, (req, res) => {
