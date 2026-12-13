@@ -2842,12 +2842,12 @@
     const body = panelShell('邮件');
     let d;
     try { d = await api('/api/mails'); } catch (e) { body.innerHTML = `<div class="empty">${e.message}</div>`; return; }
-    const isAuthor = state.me && state.me.email === '3546710072@qq.com';
+    const isAuthor = state.me && (state.me.isAdmin || state.me.email === '3546710072@qq.com');
     let html = '';
     if (isAuthor) {
       html += `<div class="glass panel" style="padding:14px;margin-bottom:12px">
         <div class="panel-title">发送邮件</div>
-        <input id="mTo" placeholder="收件：all（全服）或 玩家账号/昵称" style="width:100%;margin:8px 0">
+        <input id="mTo" placeholder="收件：all（全服）或 玩家账号/昵称（不能给自己）" style="width:100%;margin:8px 0">
         <input id="mTitle" placeholder="邮件标题" style="width:100%;margin-bottom:8px">
         <textarea id="mBody" placeholder="邮件内容" rows="3" style="width:100%"></textarea>
         <button class="btn sm" id="mSend" style="margin-top:8px">发送</button></div>`;
