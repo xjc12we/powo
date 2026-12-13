@@ -150,8 +150,8 @@
   }
   .top-left{display:flex;align-items:center;gap:10px;min-width:0}
   .top-name{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px}
-  .badge-dot{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;border-radius:8px;background:#ff4d5e;color:#fff;font-size:10px;line-height:16px;text-align:center;padding:0 3px;font-weight:800}
-.avatar-btn{
+  .badge-dot{position:absolute;top:-5px;right:-5px;min-width:15px;height:15px;border-radius:8px;background:#ff4d5e;color:#fff;font-size:9px;line-height:15px;text-align:center;padding:0 3px;font-weight:800;pointer-events:none}
+.avatar-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;
     width:40px;height:40px;border-radius:14px;font-size:20px;cursor:pointer;
     background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);
     display:grid;place-items:center;transition:.2s;
@@ -2876,16 +2876,38 @@
     let d;
     try { d = await api('/api/author/reports'); } catch (e) { body.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
     body.innerHTML = d.list.length ? d.list.map(t => `<div class="glass panel" style="padding:14px;margin-bottom:10px">
-      <div class="row"><span style="font-weight:800">${esc(t.target.nickname)}${t.target.account ? '（'+esc(t.target.account)+'）' : ''}</span>
+      <div class="row"><span style="font-weight:800;cursor:pointer;text-decoration:underline" data-user="${t.target.id}">${esc(t.target.nickname)}${t.target.account ? '（'+esc(t.target.account)+'）' : ''}</span>
         <span style="font-size:11px;color:${t.status==='open'?'#ffcc66':'var(--muted)'}">${t.status==='open'?'待处理':'已受理'}</span></div>
       <div style="font-size:12.5px;color:#c8d4ec;margin-top:6px">30 分钟内被 ${t.count} 人举报：${t.reasons.map(r => esc(r.reason) + (r.detail ? '（'+esc(r.detail)+'）' : '')).join('；')}</div>
       <div style="font-size:11px;color:var(--muted);margin-top:6px">${new Date(t.createdAt).toLocaleString()} · 举报人：${t.reporters.map(esc).join('、')}</div>
-      ${t.status==='open' ? `<button class="btn sm" data-handle="${t.id}" style="margin-top:8px">受理并通知举报人</button>` : ''}
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+        ${t.hasInsult ? `<button class="btn sm" data-chat="${t.id}">查看近30分钟聊天</button>` : ''}
+        ${t.status==='open' ? `<button class="btn sm" data-handle="${t.id}">受理并通知举报人</button>` : `<button class="btn sm" data-del="${t.id}" style="background:rgba(255,80,90,.16);border-color:rgba(255,80,90,.45)">删除</button>`}
+      </div>
     </div>`).join('') : '<div class="empty">暂无举报工单</div>';
-    body.querySelectorAll('[data-handle]').forEach(b => b.addEventListener('click', async () => {
+
+    body.querySelectorAll('[data-user]').forEach(el => el.onclick = () => openUserCard(el.dataset.user));
+    body.querySelectorAll('[data-handle]').forEach(b => b.onclick = async () => {
       try { await api('/api/author/reports/' + b.dataset.handle + '/handle', { method: 'POST', body: {} }); toast('已受理，举报人已收到邮件', 'ok'); openReportScreen(); pumpBadges(); }
       catch (e) { toast(e.message, 'bad'); }
-    }));
+    });
+    body.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+      if (!confirm('删除该举报工单？')) return;
+      try { await api('/api/author/reports/' + b.dataset.del, { method: 'DELETE' }); toast('已删除', 'ok'); openReportScreen(); pumpBadges(); }
+      catch (e) { toast(e.message, 'bad'); }
+    });
+    body.querySelectorAll('[data-chat]').forEach(b => b.onclick = () => openChatHistory(b.dataset.chat));
+  }
+
+  async function openChatHistory(ticketId) {
+    const body = panelShell('近 30 分钟聊天记录');
+    let d;
+    try { d = await api('/api/author/reports/' + ticketId + '/chat'); } catch (e) { body.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    if (!d.list.length) { body.innerHTML = '<div class="empty">近 30 分钟没有聊天记录</div>'; return; }
+    body.innerHTML = d.list.map(m => `<div class="glass panel" style="padding:10px 12px;margin-bottom:8px">
+      <div class="row"><span style="font-weight:700;font-size:13px">${esc(m.name)}</span><span style="font-size:11px;color:var(--muted)">${esc(m.context)} · ${new Date(m.time).toLocaleTimeString()}</span></div>
+      <div style="margin-top:5px;font-size:13.5px;color:#dbe6fb;word-break:break-word">${esc(m.text)}</div>
+    </div>`).join('');
   }
 
   function openReportDialog(targetId, name) {
