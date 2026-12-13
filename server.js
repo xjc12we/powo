@@ -1282,6 +1282,139 @@ app.delete('/api/author/users/:id', auth, (req, res) => {
   res.json({ ok: true });
 });
 
+/* ================= 举报 / 邮件 ================= */
+function ensureSocial() {
+  if (!Array.isArray(db.reports)) db.reports = [];
+  if (!Array.isArray(db.reportTickets)) db.reportTickets = [];
+  if (!Array.isArray(db.mails)) db.mails = [];
+}
+
+function uid6() { return Math.random().toString(36).slice(2, 8); }
+
+app.post('/api/reports', auth, (req, res) => {
+  ensureSocial();
+  const b = req.body || {};
+  const target = db.users.find(u => u.id === String(b.targetId || ''));
+  if (!target) return res.status(404).json({ error: '玩家不存在' });
+  if (target.id === req.user.id) return res.status(400).json({ error: '不能举报自己' });
+  const reasons = ['语言侮辱骚扰', '使用第三方工具', '其他'];
+  if (!reasons.includes(b.reason)) return res.status(400).json({ error: '请选择举报原因' });
+  if (b.reason === '其他' && !String(b.detail || '').trim()) {
+    return res.status(400).json({ error: '请填写举报说明' });
+  }
+  const now = Date.now();
+  const rep = {
+    id: uid6(), from: req.user.id, targetId: target.id, reason: b.reason,
+    detail: String(b.detail || '').slice(0, 300), at: now
+  };
+  db.reports.push(rep);
+  // 30 分钟内被不同的人举报 ≥2 次 → 生成待处理工单
+  const windowMs = 30 * 60 * 1000;
+  const recent = db.reports.filter(r => r.targetId === target.id && now - r.at <= windowMs);
+  const reporters = new Set(recent.map(r => r.from));
+  const open = db.reportTickets.find(t => t.targetId === target.id && t.status === 'open');
+  if (reporters.size >= 2 && !open) {
+    db.reportTickets.push({
+      id: uid6(), targetId: target.id, createdAt: now, status: 'open',
+      reportIds: recent.map(r => r.id)
+    });
+  } else if (open) {
+    open.reportIds = Array.from(new Set(open.reportIds.concat(recent.map(r => r.id))));
+  }
+  saveDB();
+  res.json({ ok: true, escalated: reporters.size >= 2 });
+});
+
+app.get('/api/author/reports', adminOnly, (req, res) => {
+  ensureSocial();
+  const list = db.reportTickets.slice().sort((a, b) => b.createdAt - a.createdAt).map(t => {
+    const target = db.users.find(u => u.id === t.targetId) || { nickname: '已注销', account: '—', avatar: null };
+    const rs = db.reports.filter(r => t.reportIds.includes(r.id));
+    const reporters = [...new Set(rs.map(r => r.from))].map(id => {
+      const u = db.users.find(x => x.id === id);
+      return u ? u.nickname : '已注销';
+    });
+    return {
+      id: t.id, status: t.status, createdAt: t.createdAt,
+      target: { id: target.id, nickname: target.nickname, account: target.account || '', avatar: target.avatar || null },
+      reporters, reasons: rs.map(r => ({ reason: r.reason, detail: r.detail })),
+      count: reporters.length
+    };
+  });
+  res.json({ list });
+});
+
+app.post('/api/author/reports/:id/handle', adminOnly, (req, res) => {
+  ensureSocial();
+  const t = db.reportTickets.find(x => x.id === req.params.id);
+  if (!t) return res.status(404).json({ error: '工单不存在' });
+  if (t.status === 'done') return res.json({ ok: true });
+  t.status = 'done';
+  t.handledAt = Date.now();
+  const rs = db.reports.filter(r => t.reportIds.includes(r.id));
+  const reporters = [...new Set(rs.map(r => r.from))];
+  reporters.forEach(rid => {
+    db.mails.push({
+      id: uid6(), to: rid, title: '举报受理通知',
+      body: '您的举报管理员已受理，正在核实信息。', createdAt: Date.now(), readBy: {}
+    });
+  });
+  saveDB();
+  res.json({ ok: true, notified: reporters.length });
+});
+
+app.get('/api/mails', auth, (req, res) => {
+  ensureSocial();
+  const me = req.user.id;
+  const list = db.mails.filter(m => m.to === 'all' || m.to === me)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map(m => ({
+      id: m.id, title: m.title, body: m.body, createdAt: m.createdAt,
+      to: m.to === 'all' ? '全服' : '个人', read: !!(m.readBy && m.readBy[me])
+    }));
+  res.json({ list });
+});
+
+app.post('/api/mails/:id/read', auth, (req, res) => {
+  ensureSocial();
+  const m = db.mails.find(x => x.id === req.params.id);
+  if (!m) return res.status(404).json({ error: '邮件不存在' });
+  if (m.to !== 'all' && m.to !== req.user.id) return res.status(403).json({ error: '无权查看' });
+  m.readBy = m.readBy || {};
+  m.readBy[req.user.id] = Date.now();
+  saveDB();
+  res.json({ ok: true });
+});
+
+app.post('/api/author/mail', (req, res) => {
+  ensureSocial();
+  if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return res.status(403).json({ error: '只有作者可以发送邮件' });
+  }
+  const b = req.body || {};
+  const title = String(b.title || '').trim();
+  const body = String(b.body || '').trim();
+  if (!title || !body) return res.status(400).json({ error: '标题和内容不能为空' });
+  let to = String(b.to || 'all');
+  if (to !== 'all') {
+    const target = db.users.find(u => u.id === to || (u.account || '').toLowerCase() === to.toLowerCase() || u.nickname === to);
+    if (!target) return res.status(404).json({ error: '收件玩家不存在' });
+    to = target.id;
+  }
+  db.mails.push({ id: uid6(), to, title, body, createdAt: Date.now(), readBy: {} });
+  saveDB();
+  res.json({ ok: true });
+});
+
+app.get('/api/badges', auth, (req, res) => {
+  ensureSocial();
+  let reports = 0;
+  if (isAdminUser(req.user)) reports = db.reportTickets.filter(t => t.status === 'open').length;
+  const me = req.user.id;
+  const mails = db.mails.filter(m => (m.to === 'all' || m.to === me) && !(m.readBy && m.readBy[me])).length;
+  res.json({ reports, mails });
+});
+
 /* ================= 作者专属：提拔管理员 ================= */
 app.post('/api/author/users/:id/role', auth, (req, res) => {
   if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
