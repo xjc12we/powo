@@ -150,7 +150,8 @@
   }
   .top-left{display:flex;align-items:center;gap:10px;min-width:0}
   .top-name{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px}
-  .avatar-btn{
+  .badge-dot{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;border-radius:8px;background:#ff4d5e;color:#fff;font-size:10px;line-height:16px;text-align:center;padding:0 3px;font-weight:800}
+.avatar-btn{
     width:40px;height:40px;border-radius:14px;font-size:20px;cursor:pointer;
     background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);
     display:grid;place-items:center;transition:.2s;
@@ -620,6 +621,8 @@
       <div style="display:flex;gap:8px;align-items:center">
         <button class="avatar-btn" id="topServers" title="服务器管理" style="display:none">🖥️</button>
         <button class="avatar-btn" id="topCodes" title="验证码查看" style="display:none">🔑</button>
+        <button class="avatar-btn" id="topMails" title="邮件" style="display:none">📮<span class="badge-dot" id="dotMails" style="display:none"></span></button>
+        <button class="avatar-btn" id="topRep" title="举报反馈" style="display:none">🚩<span class="badge-dot" id="dotRep" style="display:none"></span></button>
         <button class="avatar-btn" id="topSettings" title="设置">⚙️</button>
         <button class="avatar-btn" id="topAvatar" title="个人信息">🎮</button>
       </div>
@@ -1459,6 +1462,12 @@
 
   $('topAvatar').addEventListener('click', () => renderPage('profile'));
   $('topSettings').addEventListener('click', openSettings);
+  document.addEventListener('click', (e) => {
+    const m = e.target.closest('#topMails'); if (m) { openMailScreen(); return; }
+    const r = e.target.closest('#topRep'); if (r) { openReportScreen(); return; }
+  });
+  pumpBadges();
+  setInterval(() => { if (state.token && state.me) pumpBadges(); }, 20000);
 
   /* ---------- 主页 ---------- */
   function renderHome() {
@@ -1986,10 +1995,13 @@
           </div>
         </div>
         <div class="modal-actions">
+          <button class="btn" id="rpBtn" style="background:rgba(255,80,90,.16);border-color:rgba(255,80,90,.45)">举报</button>
           <button class="btn" id="addFriendBtn">加好友</button>
           <button class="btn" data-close>关闭</button>
         </div>
       `);
+      const rb = $('rpBtn');
+      if (rb) rb.onclick = () => { closeModal(); openReportDialog(id, u.nickname); };
       const fb = $('addFriendBtn');
       try {
         const fl = await api('/api/friends');
@@ -2797,6 +2809,104 @@
         } catch (e) { toast(e.message, 'bad'); }
       });
     }));
+  }
+
+  async function pumpBadges() {
+    if (!state.token) return;
+    try {
+      const d = await api('/api/badges');
+      const mailBtn = $('topMails'), repBtn = $('topRep');
+      if (!mailBtn) return;
+      mailBtn.style.display = 'flex';
+      repBtn.style.display = (d.reports > 0 || state.me && (state.me.email === '3546710072@qq.com')) ? 'flex' : 'none';
+      const dm = $('dotMails'), dr = $('dotRep');
+      dm.style.display = d.mails > 0 ? 'block' : 'none';
+      dm.textContent = d.mails > 9 ? '9+' : String(d.mails);
+      dr.style.display = d.reports > 0 ? 'block' : 'none';
+      dr.textContent = d.reports > 9 ? '9+' : String(d.reports);
+    } catch (e) {}
+  }
+
+  function panelShell(title) {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:fixed;inset:0;z-index:180;background:rgba(4,6,10,.97);display:flex;flex-direction:column';
+    wrap.innerHTML = `<div style="display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.08)">
+      <button class="btn sm" data-back>← 返回</button><div style="font-size:17px;font-weight:800">${title}</div></div>
+      <div data-body style="flex:1;overflow-y:auto;padding:14px 16px 40px"></div>`;
+    wrap.querySelector('[data-back]').onclick = () => wrap.remove();
+    document.body.appendChild(wrap);
+    return wrap.querySelector('[data-body]');
+  }
+
+  async function openMailScreen() {
+    const body = panelShell('邮件');
+    let d;
+    try { d = await api('/api/mails'); } catch (e) { body.innerHTML = `<div class="empty">${e.message}</div>`; return; }
+    const isAuthor = state.me && state.me.email === '3546710072@qq.com';
+    let html = '';
+    if (isAuthor) {
+      html += `<div class="glass panel" style="padding:14px;margin-bottom:12px">
+        <div class="panel-title">发送邮件</div>
+        <input id="mTo" placeholder="收件：all（全服）或 玩家账号/昵称" style="width:100%;margin:8px 0">
+        <input id="mTitle" placeholder="邮件标题" style="width:100%;margin-bottom:8px">
+        <textarea id="mBody" placeholder="邮件内容" rows="3" style="width:100%"></textarea>
+        <button class="btn sm" id="mSend" style="margin-top:8px">发送</button></div>`;
+    }
+    html += d.list.length ? d.list.map(m => `<div class="glass panel" style="padding:14px;margin-bottom:10px;border-color:${m.read?'rgba(255,255,255,.08)':'rgba(66,255,199,.5)'}" data-mid="${m.id}" data-mread="${m.read?1:0}">
+      <div class="row"><span style="font-weight:800">${esc(m.title)}</span><span style="font-size:11px;color:var(--muted)">${m.read?'已读':'未读'} · ${m.to}</span></div>
+      <div style="margin-top:6px;font-size:13px;color:#c8d4ec;white-space:pre-wrap">${esc(m.body)}</div>
+      <div style="font-size:11px;color:var(--muted);margin-top:6px">${new Date(m.createdAt).toLocaleString()}</div></div>`).join('') : '<div class="empty">暂无邮件</div>';
+    body.innerHTML = html;
+    if (isAuthor) {
+      $('mSend').onclick = async () => {
+        try {
+          await api('/api/author/mail', { method: 'POST', body: { to: $('mTo').value.trim() || 'all', title: $('mTitle').value.trim(), body: $('mBody').value.trim() } });
+          toast('邮件已发送', 'ok'); openMailScreen();
+        } catch (e) { toast(e.message, 'bad'); }
+      };
+    }
+    body.querySelectorAll('[data-mid]').forEach(el => el.addEventListener('click', async () => {
+      if (el.dataset.mread === '1') return;
+      try { await api('/api/mails/' + el.dataset.mid + '/read', { method: 'POST', body: {} }); el.dataset.mread = '1'; el.style.borderColor = 'rgba(255,255,255,.08)'; pumpBadges(); } catch (e) {}
+    }));
+  }
+
+  async function openReportScreen() {
+    const body = panelShell('举报反馈（仅作者/管理员）');
+    let d;
+    try { d = await api('/api/author/reports'); } catch (e) { body.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    body.innerHTML = d.list.length ? d.list.map(t => `<div class="glass panel" style="padding:14px;margin-bottom:10px">
+      <div class="row"><span style="font-weight:800">${esc(t.target.nickname)}${t.target.account ? '（'+esc(t.target.account)+'）' : ''}</span>
+        <span style="font-size:11px;color:${t.status==='open'?'#ffcc66':'var(--muted)'}">${t.status==='open'?'待处理':'已受理'}</span></div>
+      <div style="font-size:12.5px;color:#c8d4ec;margin-top:6px">30 分钟内被 ${t.count} 人举报：${t.reasons.map(r => esc(r.reason) + (r.detail ? '（'+esc(r.detail)+'）' : '')).join('；')}</div>
+      <div style="font-size:11px;color:var(--muted);margin-top:6px">${new Date(t.createdAt).toLocaleString()} · 举报人：${t.reporters.map(esc).join('、')}</div>
+      ${t.status==='open' ? `<button class="btn sm" data-handle="${t.id}" style="margin-top:8px">受理并通知举报人</button>` : ''}
+    </div>`).join('') : '<div class="empty">暂无举报工单</div>';
+    body.querySelectorAll('[data-handle]').forEach(b => b.addEventListener('click', async () => {
+      try { await api('/api/author/reports/' + b.dataset.handle + '/handle', { method: 'POST', body: {} }); toast('已受理，举报人已收到邮件', 'ok'); openReportScreen(); pumpBadges(); }
+      catch (e) { toast(e.message, 'bad'); }
+    }));
+  }
+
+  function openReportDialog(targetId, name) {
+    const reasons = ['语言侮辱骚扰', '使用第三方工具', '其他'];
+    openModal(`
+      <h3>举报 ${esc(name)}</h3>
+      <p class="modal-sub">仅作者/管理员可见，30 分钟内多人举报将生成工单</p>
+      <label class="fld"><span>举报原因</span>
+        <select id="rpReason">${reasons.map(r => `<option>${r}</option>`).join('')}</select>
+      </label>
+      <label class="fld"><span>补充说明（选择"其他"时必填）</span>
+        <textarea id="rpDetail" rows="3" placeholder="描述具体情况"></textarea>
+      </label>
+      <button class="btn" id="rpSend">提交举报</button>
+    `);
+    $('rpSend').onclick = async () => {
+      try {
+        await api('/api/reports', { method: 'POST', body: { targetId, reason: $('rpReason').value, detail: $('rpDetail').value.trim() } });
+        closeModal(); toast('举报已提交', 'ok');
+      } catch (e) { toast(e.message, 'bad'); }
+    };
   }
 
   function openAdminScreen(kind) {
