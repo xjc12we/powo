@@ -1325,7 +1325,7 @@ app.post('/api/reports', auth, (req, res) => {
   res.json({ ok: true, escalated: reporters.size >= 2 });
 });
 
-app.get('/api/author/reports', adminOnly, (req, res) => {
+app.get('/api/author/reports', auth, adminOnly, (req, res) => {
   ensureSocial();
   const list = db.reportTickets.slice().sort((a, b) => b.createdAt - a.createdAt).map(t => {
     const target = db.users.find(u => u.id === t.targetId) || { nickname: '已注销', account: '—', avatar: null };
@@ -1344,7 +1344,7 @@ app.get('/api/author/reports', adminOnly, (req, res) => {
   res.json({ list });
 });
 
-app.post('/api/author/reports/:id/handle', adminOnly, (req, res) => {
+app.post('/api/author/reports/:id/handle', auth, adminOnly, (req, res) => {
   ensureSocial();
   const t = db.reportTickets.find(x => x.id === req.params.id);
   if (!t) return res.status(404).json({ error: '工单不存在' });
@@ -1386,7 +1386,7 @@ app.post('/api/mails/:id/read', auth, (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/author/mail', (req, res) => {
+app.post('/api/author/mail', auth, (req, res) => {
   ensureSocial();
   if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
     return res.status(403).json({ error: '只有作者可以发送邮件' });
@@ -1409,7 +1409,9 @@ app.post('/api/author/mail', (req, res) => {
 app.get('/api/badges', auth, (req, res) => {
   ensureSocial();
   let reports = 0;
-  if (isAdminUser(req.user)) reports = db.reportTickets.filter(t => t.status === 'open').length;
+  if (req.user.isAdmin || String(req.user.email || '').toLowerCase() === ADMIN_EMAIL) {
+    reports = db.reportTickets.filter(t => t.status === 'open').length;
+  }
   const me = req.user.id;
   const mails = db.mails.filter(m => (m.to === 'all' || m.to === me) && !(m.readBy && m.readBy[me])).length;
   res.json({ reports, mails });
