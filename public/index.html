@@ -1803,7 +1803,7 @@
       : `<button class="btn danger" id="deleteBtn">注销账号</button>`;
 
     $('pageHost').innerHTML = `
-      <div class="page-title">个人信息</div>${(me.reputation ?? 10) <= 8 ? `<div class="glass panel" style="padding:12px 16px;margin-bottom:8px"><div class="row"><span>信誉分</span><span style="font-weight:800;color:${(me.reputation ?? 10) <= 5 ? '#ff5c7a' : '#ffd479'}">${me.reputation ?? 10} / 10</span></div></div>` : ''}
+      <div class="page-title">个人信息</div>${(function(){const r=me.reputation??10;return `<div class="glass panel" style="padding:12px 16px;margin-bottom:8px"><div class="row"><span>信誉分</span><span style="font-weight:800;color:${r<=5?'#ff5c7a':'#ffd479'}">${r} / 10</span></div></div>`;})()}
 
       <div class="glass panel">
         <div class="profile-head">
@@ -2104,6 +2104,7 @@
             <div style="font-size:13px;line-height:1.65;color:#c8d4ec;margin-top:6px;word-break:break-word">${esc(u.bio)}</div>
           </div>` : ''}
           <div class="glass panel" style="padding:16px">
+            <div class="row"><span>信誉分</span><span style="font-weight:800">${u.reputation ?? 10} / 10</span></div>
             <div class="row"><span>K / D</span><span style="font-weight:800">${u.kd}</span></div>
             <div class="row"><span>击杀</span><span>${s.kills}</span></div>
             <div class="row"><span>被击杀</span><span>${s.deaths}</span></div>
