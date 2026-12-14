@@ -542,7 +542,7 @@ app.post('/api/me/delete', auth, (req, res) => {
 /* 公告 */
 app.get('/api/announcements', auth, (req, res) => {
   const myId = req.user.id;
-  const list = db.announcements.slice().sort((a, b) => b.time - a.time).map(a => ({
+  const list = db.announcements.slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.time - a.time).map(a => ({
     ...a,
     ackCount: Array.isArray(a.acks) ? a.acks.length : 0,
     acked: Array.isArray(a.acks) && a.acks.includes(myId)
@@ -583,6 +583,8 @@ app.post('/api/announcements', auth, adminOnly, (req, res) => {
     title, content,
     splash: !!(req.body || {}).splash,
     requireAck: !!(req.body || {}).requireAck,
+    pinned: !!b.pinned,
+    images: Array.isArray(b.images) ? b.images.filter(x => typeof x === 'string' && x.startsWith('data:image/')).slice(0, 6) : [],
     acks: [],
     authorId: req.user.id,
     authorName: req.user.nickname,
@@ -592,6 +594,14 @@ app.post('/api/announcements', auth, adminOnly, (req, res) => {
   db.announcements.push(item);
   saveDB();
   res.json({ ok: true, item });
+});
+
+app.post('/api/announcements/:id/pin', auth, adminOnly, (req, res) => {
+  const a = db.announcements.find(x => x.id === req.params.id);
+  if (!a) return res.status(404).json({ error: '公告不存在' });
+  a.pinned = !a.pinned;
+  saveDB();
+  res.json({ ok: true, pinned: a.pinned });
 });
 
 app.delete('/api/announcements/:id', auth, adminOnly, (req, res) => {
