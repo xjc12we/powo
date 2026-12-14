@@ -134,7 +134,21 @@ function kdOf(stats) {
 }
 
 /* ================= 视图 ================= */
+const RED_AVATAR = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'%3E%3Crect width='100' height='100' rx='50' fill='%23e53935'/%3E%3C/svg%3E";
+
+function repOf(u) {
+  return u && typeof u.reputation === 'number' ? u.reputation : 10;
+}
+
+function applyLowRepDisplay(u) {
+  if (repOf(u) <= 1 && String(u.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return { ...u, nickname: '低信誉玩家', avatar: RED_AVATAR, tags: [], reputation: repOf(u) };
+  }
+  return u;
+}
+
 function meView(u) {
+  u = applyLowRepDisplay(u);
   const stats = normalizeStats(u.stats);
   const isAdmin = !!u.isAdmin;
   return {
@@ -160,6 +174,7 @@ function meView(u) {
   };
 }
 function publicView(u) {
+  u = applyLowRepDisplay(u);
   if (u.hidden && !u.isAdmin) {
     return { id: u.id, nickname: '已隐藏', avatar: '❓', isAdmin: false, tags: [], hidden: true, stats: null, kd: null };
   }
@@ -204,6 +219,17 @@ function auth(req, res, next) {
   if (user.banned) {
     return res.status(403).json({ error: '该账号已被封禁' + (user.banReason ? '：' + user.banReason : ''), banned: true });
   }
+  if (user.reputation == null) user.reputation = 10;
+  if (repOf(user) <= 2 && String(user.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    const p = req.path;
+    const self = '/api/users/' + user.id;
+    const allowed = p === '/api/me' || p === '/api/me/warnings/read' || p === '/api/badges'
+      || p === self || p === '/api/announcements' || p.startsWith('/api/announcements/')
+      || p === '/api/mails' || p.startsWith('/api/mails/') || p === '/api/settings';
+    if (!allowed) {
+      return res.status(403).json({ error: '信誉分过低，仅可查看自己的信息', limited: true, reputation: repOf(user) });
+    }
+  }
   req.user = user; req.token = token; next();
 }
 function adminOnly(req, res, next) {
@@ -233,6 +259,7 @@ function ensureAdmin() {
     tags: ['管理员', '作者'],
     hidden: false, banned: false, banReason: '',
     warnings: [],
+    reputation: 10,
     stats: { kills: 0, deaths: 0, playtime: 0 },
     lastNicknameChange: 0,
     createdAt: Date.now()
@@ -310,6 +337,7 @@ app.post('/api/register', async (req, res) => {
     avatar: pickEmoji(), isAdmin: false, tags: [],
     hidden: false, banned: false, banReason: '',
     warnings: [],
+    reputation: 10,
     stats: { kills: 0, deaths: 0, playtime: 0 },
     lastNicknameChange: 0, createdAt: Date.now()
   };
@@ -665,6 +693,9 @@ app.get('/api/users/search', auth, (req, res) => {
 
 /* 查看玩家资料 */
 app.get('/api/users/:id', auth, (req, res) => {
+  if (repOf(req.user) <= 3 && req.params.id !== req.user.id) {
+    return res.status(403).json({ error: '信誉分过低，无法查看他人信息', reputation: repOf(req.user) });
+  }
   const target = db.users.find(u => u.id === req.params.id);
   if (!target) return res.status(404).json({ error: '用户不存在' });
   if (req.user.isAdmin) return res.json({ user: meView(target), adminView: true });
@@ -767,6 +798,7 @@ app.get('/api/chat/global', auth, (req, res) => {
 });
 
 app.post('/api/chat/global', auth, (req, res) => {
+  if (repOf(req.user) <= 5) return res.status(403).json({ error: '信誉分过低，无法在世界聊天发言', reputation: repOf(req.user) });
   if (chatCooldownBlocked(req, res)) return;
   if (req.user.muted) return res.status(403).json({ error: '你已被禁言，无法发言' });
   const text = String((req.body || {}).text || '').trim();
@@ -882,6 +914,7 @@ const isAuthor = user => String(user.email || '').toLowerCase() === ADMIN_EMAIL;
 const groupAdmin = (g, u) => g.ownerId === u.id || (g.admins || []).includes(u.id);
 
 app.post('/api/groups', auth, (req, res) => {
+  if (repOf(req.user) <= 3) return res.status(403).json({ error: '信誉分过低，无法创建或加入群聊', reputation: repOf(req.user) });
   const name = String((req.body || {}).name || '').trim();
   if (!name) return res.status(400).json({ error: '群名称不能为空' });
   if (name.length > 20) return res.status(400).json({ error: '群名称最多 20 字' });
@@ -905,6 +938,7 @@ app.get('/api/groups', auth, (req, res) => {
 });
 
 app.post('/api/groups/:id/join', auth, (req, res) => {
+  if (repOf(req.user) <= 3) return res.status(403).json({ error: '信誉分过低，无法加入群聊', reputation: repOf(req.user) });
   const g = db.groups.find(x => x.id === req.params.id);
   if (!g) return res.status(404).json({ error: '群聊不存在' });
   g.members = Array.isArray(g.members) ? g.members : [];
@@ -1029,6 +1063,7 @@ app.get('/api/groups/:id/messages', auth, (req, res) => {
 });
 
 app.post('/api/groups/:id/messages', auth, (req, res) => {
+  if (repOf(req.user) <= 3) return res.status(403).json({ error: '信誉分过低，无法在群聊发送信息', reputation: repOf(req.user) });
   if (chatCooldownBlocked(req, res)) return;
   const g = db.groups.find(x => x.id === req.params.id);
   if (!g) return res.status(404).json({ error: '群聊不存在' });
@@ -1531,7 +1566,8 @@ app.post('/api/admin/users/:id/mute', auth, adminOnly, (req, res) => {
 app.post('/api/admin/users/:id/warn', auth, adminOnly, (req, res) => {
   const target = db.users.find(u => u.id === req.params.id);
   if (!target) return res.status(404).json({ error: '用户不存在' });
-  if (target.isAdmin) return res.status(400).json({ error: '无法警告管理员账号' });
+  const isAuthorTarget = String(target.email || '').toLowerCase() === ADMIN_EMAIL;
+  if (isAuthorTarget) return res.status(400).json({ error: '无法警告作者账号' });
   const text = String((req.body || {}).text || '').trim();
   if (!text) return res.status(400).json({ error: '警告内容不能为空' });
   if (text.length > 300) return res.status(400).json({ error: '警告内容最多 300 字' });
@@ -1541,6 +1577,44 @@ app.post('/api/admin/users/:id/warn', auth, adminOnly, (req, res) => {
     id: crypto.randomBytes(6).toString('hex'),
     text, time: Date.now(), read: false, from: req.user.nickname
   });
+  const deduct = Math.max(0, Number((req.body || {}).deduct));
+  const d = isNaN(deduct) || deduct === 0 ? 1 : deduct;
+  target.reputation = Math.max(0, repOf(target) - d);
+  if (target.reputation < 9 && target.isAdmin && !isAuthorTarget) {
+    target.isAdmin = false;
+    target.tags = (target.tags || []).filter(t => t !== '管理员');
+  }
+  saveDB();
+  res.json({ ok: true, reputation: target.reputation, adminRevoked: !target.isAdmin });
+});
+
+app.post('/api/admin/users/:id/reputation', auth, adminOnly, (req, res) => {
+  const target = db.users.find(u => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  if (String(target.email || '').toLowerCase() === ADMIN_EMAIL) {
+    return res.status(400).json({ error: '作者的信誉分不可更改' });
+  }
+  const b = req.body || {};
+  const cur = repOf(target);
+  let next = cur;
+  if (typeof b.value === 'number') next = b.value;
+  else if (typeof b.delta === 'number') next = cur + b.delta;
+  next = Math.max(0, Math.min(10, Math.round(next)));
+  target.reputation = next;
+  if (next < 9 && target.isAdmin) {
+    target.isAdmin = false;
+    target.tags = (target.tags || []).filter(t => t !== '管理员');
+  }
+  saveDB();
+  res.json({ ok: true, reputation: next, isAdmin: !!target.isAdmin });
+});
+
+app.delete('/api/admin/users/:id/warnings/:wid', auth, adminOnly, (req, res) => {
+  const target = db.users.find(u => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  const before = (target.warnings || []).length;
+  target.warnings = (target.warnings || []).filter(w => w.id !== req.params.wid);
+  if (target.warnings.length === before) return res.status(404).json({ error: '警告记录不存在' });
   saveDB();
   res.json({ ok: true });
 });
