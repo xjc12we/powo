@@ -136,6 +136,20 @@ function kdOf(stats) {
 /* ================= 视图 ================= */
 const RED_AVATAR = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'%3E%3Crect width='100' height='100' rx='50' fill='%23e53935'/%3E%3C/svg%3E";
 
+function isAuthorUser(u) {
+  return !!u && String(u.email || '').toLowerCase() === ADMIN_EMAIL;
+}
+
+function dateCN(ts) {
+  return new Date(ts + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function ensurePoints(u) {
+  if (!u) return;
+  if (typeof u.points !== 'number') u.points = 0;
+  if (!u.streak || typeof u.streak !== 'object') u.streak = { days: 0, last: '' };
+}
+
 function repOf(u) {
   return u && typeof u.reputation === 'number' ? u.reputation : 10;
 }
@@ -171,6 +185,9 @@ function meView(u) {
     nicknameAvailableAt: isAdmin ? 0 : (u.lastNicknameChange || 0) + WEEK,
     warnings: (u.warnings || []).slice().sort((a, b) => b.time - a.time).slice(0, 20),
     reputation: repOf(u),
+    points: typeof u.points === 'number' ? u.points : 0,
+    streakDays: (u.streak && u.streak.days) || 0,
+    checkedToday: !!(u.streak && u.streak.last === dateCN(Date.now())),
     createdAt: u.createdAt || 0
   };
 }
@@ -187,7 +204,8 @@ function publicView(u) {
     tagColor: u.tagColor || '',
     tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
     hidden: false, stats, kd: kdOf(stats),
-    reputation: repOf(u)
+    reputation: repOf(u),
+    points: typeof u.points === 'number' ? u.points : 0
   };
 }
 
@@ -262,6 +280,7 @@ function ensureAdmin() {
     hidden: false, banned: false, banReason: '',
     warnings: [],
     reputation: 10,
+    points: 0,
     stats: { kills: 0, deaths: 0, playtime: 0 },
     lastNicknameChange: 0,
     createdAt: Date.now()
@@ -340,6 +359,7 @@ app.post('/api/register', async (req, res) => {
     hidden: false, banned: false, banReason: '',
     warnings: [],
     reputation: 10,
+    points: 0,
     stats: { kills: 0, deaths: 0, playtime: 0 },
     lastNicknameChange: 0, createdAt: Date.now()
   };
@@ -1625,6 +1645,114 @@ app.delete('/api/admin/users/:id/warnings/:wid', auth, adminOnly, (req, res) => 
   if (target.warnings.length === before) return res.status(404).json({ error: '警告记录不存在' });
   saveDB();
   res.json({ ok: true });
+});
+
+/* ================= 简分 ================= */
+app.post('/api/points/checkin', auth, (req, res) => {
+  ensurePoints(req.user);
+  const today = dateCN(Date.now());
+  const st = req.user.streak;
+  if (st.last === today) {
+    return res.status(400).json({ error: '今天已经打卡过了', points: req.user.points, streakDays: st.days });
+  }
+  const yesterday = dateCN(Date.now() - 86400000);
+  st.days = st.last === yesterday ? (st.days || 0) + 1 : 1;
+  st.last = today;
+  const reward = st.days >= 15 ? 30 : (st.days >= 7 ? 15 : (st.days >= 3 ? 10 : 5));
+  req.user.points = (req.user.points || 0) + reward;
+  saveDB();
+  res.json({ ok: true, reward, streakDays: st.days, points: req.user.points });
+});
+
+app.post('/api/points/earn', auth, (req, res) => {
+  ensurePoints(req.user);
+  const b = req.body || {};
+  const minutes = Math.max(0, Math.min(600, Math.floor(Number(b.minutes) || 0)));
+  const kills = Math.max(0, Math.min(200, Math.floor(Number(b.kills) || 0)));
+  const add = minutes + kills * 2;
+  if (add <= 0) return res.json({ ok: true, added: 0, points: req.user.points || 0 });
+  req.user.points = (req.user.points || 0) + add;
+  saveDB();
+  res.json({ ok: true, added: add, points: req.user.points });
+});
+
+app.get('/api/points/leaderboard', auth, (req, res) => {
+  const list = db.users.map(u => applyLowRepDisplay(u)).map(u => ({
+    id: u.id, nickname: u.nickname, avatar: u.avatar || '🎮', isAdmin: !!u.isAdmin,
+    points: typeof u.points === 'number' ? u.points : 0
+  })).sort((a, b) => b.points - a.points).slice(0, 50);
+  const mine = db.users.find(u => u.id === req.user.id);
+  ensurePoints(mine);
+  res.json({ list, points: mine.points, rank: list.findIndex(x => x.id === req.user.id) + 1 });
+});
+
+app.post('/api/admin/users/:id/points', auth, adminOnly, (req, res) => {
+  const target = db.users.find(u => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  if (isAuthorUser(target)) return res.status(400).json({ error: '作者的简分不可被调整' });
+  if (!isAuthorUser(req.user) && target.isAdmin) {
+    return res.status(403).json({ error: '管理员不可管理其他管理员，仅作者可操作' });
+  }
+  ensurePoints(target);
+  const b = req.body || {};
+  const cur = target.points;
+  let delta = 0;
+  if (typeof b.delta === 'number') delta = Math.round(b.delta);
+  else if (typeof b.value === 'number') delta = Math.round(b.value) - cur;
+  if (!delta) return res.status(400).json({ error: '调整数量不能为 0' });
+
+  if (!isAuthorUser(req.user)) {
+    if (!Array.isArray(db.pointRequests)) db.pointRequests = [];
+    if (!Array.isArray(db.pointLogs)) db.pointLogs = [];
+    const since = Date.now() - 30 * 60 * 1000;
+    const recent = db.pointLogs.filter(l => l.from === req.user.id && l.time >= since).length;
+    if (Math.abs(delta) > 5 || recent >= 2) {
+      db.pointRequests.push({
+        id: crypto.randomBytes(6).toString('hex'),
+        from: req.user.id, fromName: req.user.nickname,
+        targetId: target.id, delta, time: Date.now(), status: 'pending'
+      });
+      saveDB();
+      return res.json({ pending: true, message: '已提交作者审核' });
+    }
+  }
+  target.points = Math.max(0, cur + delta);
+  if (!Array.isArray(db.pointLogs)) db.pointLogs = [];
+  db.pointLogs.push({ from: req.user.id, target: target.id, delta, time: Date.now() });
+  saveDB();
+  res.json({ ok: true, pending: false, points: target.points, delta });
+});
+
+app.get('/api/author/points/requests', auth, (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以查看简分申请' });
+  const list = (db.pointRequests || []).slice().sort((a, b) => b.time - a.time).map(r => {
+    const t = db.users.find(u => u.id === r.targetId);
+    return { ...r, targetName: t ? t.nickname : '已注销' };
+  });
+  res.json({ list });
+});
+
+app.post('/api/author/points/requests/:id', auth, (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以处理简分申请' });
+  const list = db.pointRequests || [];
+  const r = list.find(x => x.id === req.params.id);
+  if (!r) return res.status(404).json({ error: '申请不存在' });
+  if (r.status !== 'pending') return res.status(400).json({ error: '申请已处理' });
+  const action = String((req.body || {}).action || '');
+  if (action !== 'approve' && action !== 'reject') return res.status(400).json({ error: '操作无效' });
+  r.status = action === 'approve' ? 'approved' : 'rejected';
+  r.handledAt = Date.now();
+  if (action === 'approve') {
+    const target = db.users.find(u => u.id === r.targetId);
+    if (target) {
+      ensurePoints(target);
+      target.points = Math.max(0, target.points + r.delta);
+      if (!Array.isArray(db.pointLogs)) db.pointLogs = [];
+      db.pointLogs.push({ from: r.from, target: target.id, delta: r.delta, time: Date.now(), byRequest: r.id });
+    }
+  }
+  saveDB();
+  res.json({ ok: true, status: r.status });
 });
 
 /* ================= 兜底（修复后顺序） ================= */
