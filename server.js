@@ -170,6 +170,7 @@ function meView(u) {
     lastNicknameChange: u.lastNicknameChange || 0,
     nicknameAvailableAt: isAdmin ? 0 : (u.lastNicknameChange || 0) + WEEK,
     warnings: (u.warnings || []).slice().sort((a, b) => b.time - a.time).slice(0, 20),
+    reputation: repOf(u),
     createdAt: u.createdAt || 0
   };
 }
@@ -185,7 +186,8 @@ function publicView(u) {
     bio: u.bio || '',
     tagColor: u.tagColor || '',
     tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
-    hidden: false, stats, kd: kdOf(stats)
+    hidden: false, stats, kd: kdOf(stats),
+    reputation: repOf(u)
   };
 }
 
@@ -1568,6 +1570,9 @@ app.post('/api/admin/users/:id/warn', auth, adminOnly, (req, res) => {
   if (!target) return res.status(404).json({ error: '用户不存在' });
   const isAuthorTarget = String(target.email || '').toLowerCase() === ADMIN_EMAIL;
   if (isAuthorTarget) return res.status(400).json({ error: '无法警告作者账号' });
+  if (target.isAdmin && String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return res.status(403).json({ error: '管理员不可管理其他管理员，仅作者可操作' });
+  }
   const text = String((req.body || {}).text || '').trim();
   if (!text) return res.status(400).json({ error: '警告内容不能为空' });
   if (text.length > 300) return res.status(400).json({ error: '警告内容最多 300 字' });
@@ -1593,6 +1598,9 @@ app.post('/api/admin/users/:id/reputation', auth, adminOnly, (req, res) => {
   if (!target) return res.status(404).json({ error: '用户不存在' });
   if (String(target.email || '').toLowerCase() === ADMIN_EMAIL) {
     return res.status(400).json({ error: '作者的信誉分不可更改' });
+  }
+  if (target.isAdmin && String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
+    return res.status(403).json({ error: '管理员不可管理其他管理员，仅作者可操作' });
   }
   const b = req.body || {};
   const cur = repOf(target);
