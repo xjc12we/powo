@@ -1593,6 +1593,56 @@
   }
 
   /* ---------- 公告 ---------- */
+  function _compressImage(file) {
+    return new Promise(resolve => {
+      const img = new Image();
+      img.onload = () => {
+        const max = 900;
+        const k = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * k);
+        c.height = Math.round(img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.72));
+      };
+      img.onerror = () => resolve(null);
+      img.src = URL.createObjectURL(file);
+    });
+  }
+
+  async function _readNewsImages() {
+    const input = $('newsImages');
+    if (!input || !input.files) return [];
+    const out = [];
+    for (const f of Array.from(input.files).slice(0, 6)) {
+      if (!f.type.startsWith('image/')) continue;
+      const d = await _compressImage(f);
+      if (d) out.push(d);
+    }
+    return out;
+  }
+
+  function openImageFull(src) {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:fixed;inset:0;z-index:300;background:rgba(0,0,0,.94);display:flex;align-items:center;justify-content:center;cursor:zoom-out';
+    const im = document.createElement('img');
+    im.src = src;
+    im.style.cssText = 'max-width:100%;max-height:100%;object-fit:contain';
+    wrap.appendChild(im);
+    wrap.onclick = () => wrap.remove();
+    document.body.appendChild(wrap);
+  }
+
+  document.addEventListener('click', async (e) => {
+    const z = e.target.closest('[data-zoom]');
+    if (z) { openImageFull(z.getAttribute('data-zoom')); return; }
+    const p = e.target.closest('[data-pin]');
+    if (p) {
+      try { await api('/api/announcements/' + p.dataset.pin + '/pin', { method: 'POST', body: {} }); renderNews(); }
+      catch (err) { toast(err.message, 'bad'); }
+    }
+  });
+
   async function renderNews() {
     $('pageHost').innerHTML = `<div class="page-title">公告</div><div class="empty">加载中…</div>`;
     try {
@@ -1620,6 +1670,9 @@
         <textarea id="newsContent" maxlength="500" placeholder="公告内容（最多 500 字）"></textarea>
         <label class="agree"><input type="checkbox" id="newsSplash"><span>设为开屏公告（登录后自动弹出）</span></label>
         <label class="agree"><input type="checkbox" id="newsAck"><span>需要玩家点击确认（统计确认人数）</span></label>
+        <label class="agree"><input type="checkbox" id="newsPin"><span>置顶公告</span></label>
+        <div class="fld"><span>图片（可多选，最多 6 张）</span><input type="file" id="newsImages" accept="image/*" multiple></div>
+        <div id="newsPreview" style="display:flex;gap:6px;flex-wrap:wrap"></div>
         <button class="btn sm" id="newsSend" style="align-self:flex-end">发送公告</button>
       </div>
     ` : '';
@@ -1631,15 +1684,18 @@
           <div class="item-time">${fmtTime(a.time)}</div>
         </div>
         <div class="item-body">${esc(a.content)}</div>
+        ${(a.images && a.images.length) ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0">${a.images.map(src => `<img src="${src}" data-zoom="${src}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;cursor:zoom-in">`).join('')}</div>` : ''}
         <div class="item-foot">
           <span>发布者 · ${esc(a.authorName)}</span>
           ${a.authorIsAdmin ? '<span class="tag gold">管理员</span>' : ''}
+          ${a.pinned ? '<span class="tag gold">📌 置顶</span>' : ''}
           ${a.splash ? '<span class="tag">开屏</span>' : ''}
           ${a.requireAck ? `<span class="tag">已确认 ${a.ackCount || 0} 人</span>` : ''}
           ${a.requireAck ? (a.acked
             ? '<span class="tag" style="color:var(--ok)">✓ 已确认</span>'
             : `<button class="mini green" data-ack="${a.id}">确认收到</button>`) : ''}
-          ${(me.isAdmin && (state.me.email === '3546710072@qq.com' || a.authorId !== (state.authorId || ''))) ? `<button class="mini red" data-del="${a.id}" style="margin-left:auto">删除</button>` : ''}
+          ${me.isAdmin ? `<button class="mini" data-pin="${a.id}" style="margin-left:auto">${a.pinned ? '取消置顶' : '置顶'}</button>` : ''}
+          ${(me.isAdmin && (state.me.email === '3546710072@qq.com' || a.authorId !== (state.authorId || ''))) ? `<button class="mini red" data-del="${a.id}">删除</button>` : ''}
         </div>
       </div>
     `).join('') : '<div class="empty">暂无公告</div>';
@@ -1654,7 +1710,9 @@
         try {
           const splash = $('newsSplash').checked;
           const requireAck = $('newsAck').checked;
-          await api('/api/announcements', { method: 'POST', body: { title, content, splash, requireAck } });
+          const pinned = $('newsPin').checked;
+          const imgs = await _readNewsImages();
+          await api('/api/announcements', { method: 'POST', body: { title, content, splash, requireAck, pinned, images: imgs } });
           toast('公告已发布', 'ok');
           renderNews();
         } catch (err) { toast(err.message, 'bad'); }
