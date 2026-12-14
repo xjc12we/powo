@@ -1689,9 +1689,11 @@ app.get('/api/points/leaderboard', auth, (req, res) => {
 app.post('/api/admin/users/:id/points', auth, adminOnly, (req, res) => {
   const target = db.users.find(u => u.id === req.params.id);
   if (!target) return res.status(404).json({ error: '用户不存在' });
-  if (isAuthorUser(target)) return res.status(400).json({ error: '作者的简分不可被调整' });
+  if (isAuthorUser(target) && !isAuthorUser(req.user)) {
+    return res.status(400).json({ error: '作者的简分不可被调整' });
+  }
   if (!isAuthorUser(req.user) && target.isAdmin) {
-    return res.status(403).json({ error: '管理员不可管理其他管理员，仅作者可操作' });
+    return res.status(403).json({ error: '管理员不可管理管理员（包括自己）的简分，仅作者可操作' });
   }
   ensurePoints(target);
   const b = req.body || {};
