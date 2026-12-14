@@ -1650,7 +1650,58 @@
     document.body.appendChild(wrap);
   }
 
+  async function refreshMe() {
+    try { const d = await api('/api/me'); state.me = d.user || d; } catch (e) {}
+  }
+
   document.addEventListener('click', async (e) => {
+    if (e.target.closest('#pointsCheckin')) {
+      try {
+        const d = await api('/api/points/checkin', { method: 'POST', body: {} });
+        toast('打卡成功，简分 +' + d.reward + '（连续 ' + d.streakDays + ' 天）', 'ok');
+        await refreshMe(); renderProfile();
+      } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    if (e.target.closest('#pointsBoard')) {
+      try {
+        const d = await api('/api/points/leaderboard');
+        openModal(`<h3>简分榜</h3><p class="modal-sub">你的简分：${d.points}${d.rank ? ' · 第 ' + d.rank + ' 名' : ''}</p><div class="modal-body">${d.list.map((u, i) => `<div class="row"><span>${i + 1}. ${esc(u.nickname)}${u.id === (state.me && state.me.id) ? '（我）' : ''}</span><span style="font-weight:800">${u.points}</span></div>`).join('') || '<div class="empty">暂无数据</div>'}</div><div class="modal-actions"><button class="btn" data-close>关闭</button></div>`);
+      } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    if (e.target.closest('#pointsRequests')) {
+      try {
+        const d = await api('/api/author/points/requests');
+        const pend = d.list.filter(r => r.status === 'pending');
+        openModal(`<h3>简分审批</h3><p class="modal-sub">待处理 ${pend.length} 条</p><div class="modal-body">${d.list.slice(0, 30).map(r => `<div class="glass panel" style="padding:10px;margin-bottom:8px"><div class="row"><span>${esc(r.fromName)} → ${esc(r.targetName)}</span><span style="font-weight:800">${r.delta > 0 ? '+' : ''}${r.delta}</span></div><div style="font-size:11px;color:var(--muted);margin:4px 0">${new Date(r.time).toLocaleString()} · ${r.status === 'pending' ? '待处理' : (r.status === 'approved' ? '已允许' : '已驳回')}</div>${r.status === 'pending' ? `<div style="display:flex;gap:8px"><button class="mini green" data-preq="${r.id}:approve">允许</button><button class="mini red" data-preq="${r.id}:reject">驳回</button></div>` : ''}</div>`).join('') || '<div class="empty">暂无申请</div>'}</div><div class="modal-actions"><button class="btn" data-close>关闭</button></div>`);
+      } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    const preq = e.target.closest('[data-preq]');
+    if (preq) {
+      const [rid, action] = preq.dataset.preq.split(':');
+      try { await api('/api/author/points/requests/' + rid, { method: 'POST', body: { action } }); toast(action === 'approve' ? '已允许' : '已驳回', 'ok'); closeModal(); }
+      catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    const pts = e.target.closest('[data-pts]');
+    if (pts) {
+      const [mode, uid] = pts.dataset.pts.split(':');
+      let delta = Number(mode);
+      if (mode === 'custom') {
+        const v = prompt('输入简分变化量（正数增加，负数减少）');
+        if (v === null) return;
+        delta = Number(v);
+        if (!Number.isFinite(delta) || !delta) { toast('数量无效', 'bad'); return; }
+      }
+      try {
+        const d = await api('/api/admin/users/' + uid + '/points', { method: 'POST', body: { delta } });
+        toast(d.pending ? '已提交作者审核' : '简分已调整为 ' + d.points, 'ok');
+        closeModal();
+      } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
     const up = e.target.closest('[data-repup]');
     if (up) {
       try { const d = await api('/api/admin/users/' + up.dataset.repup + '/reputation', { method: 'POST', body: { delta: 1 } }); toast('信誉分已调整为 ' + d.reputation, 'ok'); closeModal(); }
@@ -1803,7 +1854,15 @@
       : `<button class="btn danger" id="deleteBtn">注销账号</button>`;
 
     $('pageHost').innerHTML = `
-      <div class="page-title">个人信息</div>${(function(){const r=me.reputation??10;return `<div class="glass panel" style="padding:12px 16px;margin-bottom:8px"><div class="row"><span>信誉分</span><span style="font-weight:800;color:${r<=5?'#ff5c7a':'#ffd479'}">${r} / 10</span></div></div>`;})()}
+      <div class="page-title">个人信息</div>${(function(){const r=me.reputation??10;return `<div class="glass panel" style="padding:12px 16px;margin-bottom:8px"><div class="row"><span>信誉分</span><span style="font-weight:800;color:${r<=5?'#ff5c7a':'#ffd479'}">${r} / 10</span></div></div>`;})()}<div class="glass panel" style="padding:12px 16px;margin-bottom:8px">
+  <div class="row"><span>简分</span><span style="font-weight:800">${me.points ?? 0}</span></div>
+  <div style="font-size:12px;color:var(--muted);margin-top:4px">连续打卡 ${me.streakDays || 0} 天 · 今日${me.checkedToday ? '已打卡' : '未打卡'}</div>
+  <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+    <button class="mini" id="pointsCheckin" ${me.checkedToday ? 'disabled' : ''}>每日打卡</button>
+    <button class="mini" id="pointsBoard">简分榜</button>
+    ${me.email === '3546710072@qq.com' ? '<button class="mini" id="pointsRequests">简分审批</button>' : ''}
+  </div>
+</div>
 
       <div class="glass panel">
         <div class="profile-head">
@@ -2105,6 +2164,7 @@
           </div>` : ''}
           <div class="glass panel" style="padding:16px">
             <div class="row"><span>信誉分</span><span style="font-weight:800">${u.reputation ?? 10} / 10</span></div>
+            <div class="row"><span>简分</span><span style="font-weight:800">${u.points ?? 0}</span></div>
             <div class="row"><span>K / D</span><span style="font-weight:800">${u.kd}</span></div>
             <div class="row"><span>击杀</span><span>${s.kills}</span></div>
             <div class="row"><span>被击杀</span><span>${s.deaths}</span></div>
@@ -3163,6 +3223,12 @@
               <button class="mini" data-repup="${u.id}">+1 信誉分</button>
               <button class="mini red" data-repdown="${u.id}">-1 信誉分</button>
               <button class="mini" data-repset="${u.id}">自定义</button>
+            </div>
+            <div class="row" style="margin-top:10px"><span>简分</span><span style="font-weight:800">${u.points ?? 0}</span></div>
+            <div style="display:flex;gap:8px;margin-top:8px">
+              <button class="mini" data-pts="1:${u.id}">+1 简分</button>
+              <button class="mini red" data-pts="-1:${u.id}">-1 简分</button>
+              <button class="mini" data-pts="custom:${u.id}">自定义简分</button>
             </div>
           </div>
           ${u.warnings.length ? `
