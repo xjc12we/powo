@@ -1744,13 +1744,30 @@ app.post('/api/author/points/requests/:id', auth, (req, res) => {
   if (action !== 'approve' && action !== 'reject') return res.status(400).json({ error: '操作无效' });
   r.status = action === 'approve' ? 'approved' : 'rejected';
   r.handledAt = Date.now();
+  const target = db.users.find(u => u.id === r.targetId);
+  if (!Array.isArray(db.mails)) db.mails = [];
+  const sign = r.delta > 0 ? '+' : '';
+  const targetName = target ? target.nickname : '玩家';
+  // 通知申请的管理员
+  db.mails.push({
+    id: crypto.randomBytes(6).toString('hex'), to: r.from,
+    title: '简分管理申请' + (action === 'approve' ? '已允许' : '被驳回'),
+    body: '你对玩家「' + targetName + '」的简分调整申请（' + sign + r.delta + ' 分）' +
+      (action === 'approve' ? '已被作者允许，已生效。' : '已被作者驳回，未生效。'),
+    createdAt: Date.now(), readBy: {}
+  });
   if (action === 'approve') {
-    const target = db.users.find(u => u.id === r.targetId);
     if (target) {
       ensurePoints(target);
       target.points = Math.max(0, target.points + r.delta);
       if (!Array.isArray(db.pointLogs)) db.pointLogs = [];
       db.pointLogs.push({ from: r.from, target: target.id, delta: r.delta, time: Date.now(), byRequest: r.id });
+      db.mails.push({
+        id: crypto.randomBytes(6).toString('hex'), to: target.id,
+        title: '简分变动通知',
+        body: '管理员调整了你的简分：' + sign + r.delta + ' 分，当前简分：' + target.points + ' 分。',
+        createdAt: Date.now(), readBy: {}
+      });
     }
   }
   saveDB();
