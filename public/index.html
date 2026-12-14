@@ -1407,6 +1407,7 @@
         <div class="terms-list" style="max-height:44vh">
           <div class="terms-item">${esc(a.content)}</div>
         </div>
+        ${(a.images && a.images.length) ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0">${a.images.map(src => `<img src="${src}" data-zoom="${src}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;cursor:zoom-in">`).join('')}</div>` : ''}
         <div class="hint" style="margin-top:10px">已确认 ${a.ackCount || 0} 人</div>
         <div class="modal-actions">
           <button class="btn" id="splashAck">我知道了</button>
