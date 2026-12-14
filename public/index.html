@@ -1698,19 +1698,21 @@
       try {
         const d = await api('/api/admin/users/' + uid + '/points', { method: 'POST', body: { delta } });
         toast(d.pending ? '已提交作者审核' : '简分已调整为 ' + d.points, 'ok');
+        await refreshMe();
+        if (state.page === 'profile') renderProfile();
         closeModal();
       } catch (err) { toast(err.message, 'bad'); }
       return;
     }
     const up = e.target.closest('[data-repup]');
     if (up) {
-      try { const d = await api('/api/admin/users/' + up.dataset.repup + '/reputation', { method: 'POST', body: { delta: 1 } }); toast('信誉分已调整为 ' + d.reputation, 'ok'); closeModal(); }
+      try { const d = await api('/api/admin/users/' + up.dataset.repup + '/reputation', { method: 'POST', body: { delta: 1 } }); toast('信誉分已调整为 ' + d.reputation, 'ok'); await refreshMe(); if (state.page === 'profile') renderProfile(); closeModal(); }
       catch (err) { toast(err.message, 'bad'); }
       return;
     }
     const dn = e.target.closest('[data-repdown]');
     if (dn) {
-      try { const d = await api('/api/admin/users/' + dn.dataset.repdown + '/reputation', { method: 'POST', body: { delta: -1 } }); toast('信誉分已调整为 ' + d.reputation, 'ok'); closeModal(); }
+      try { const d = await api('/api/admin/users/' + dn.dataset.repdown + '/reputation', { method: 'POST', body: { delta: -1 } }); toast('信誉分已调整为 ' + d.reputation, 'ok'); await refreshMe(); if (state.page === 'profile') renderProfile(); closeModal(); }
       catch (err) { toast(err.message, 'bad'); }
       return;
     }
@@ -1718,7 +1720,7 @@
     if (rs) {
       const v = prompt('输入新的信誉分（0-10）');
       if (v === null) return;
-      try { const d = await api('/api/admin/users/' + rs.dataset.repset + '/reputation', { method: 'POST', body: { value: Number(v) } }); toast('信誉分已设置为 ' + d.reputation, 'ok'); closeModal(); }
+      try { const d = await api('/api/admin/users/' + rs.dataset.repset + '/reputation', { method: 'POST', body: { value: Number(v) } }); toast('信誉分已设置为 ' + d.reputation, 'ok'); await refreshMe(); if (state.page === 'profile') renderProfile(); closeModal(); }
       catch (err) { toast(err.message, 'bad'); }
       return;
     }
@@ -3342,6 +3344,8 @@
           await api('/api/admin/users/' + id + '/warn', { method: 'POST', body: { text, deduct } });
           closeModal();
           toast('警告已发送给 ' + u.nickname, 'ok');
+          await refreshMe();
+          if (state.page === 'profile') renderProfile();
           renderAdmin(); // 修复：刷新列表，再次查看时能看到新警告
         } catch (err) { toast(err.message, 'bad'); }
       });
