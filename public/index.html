@@ -1394,6 +1394,22 @@
     api('/api/settings').then(d => { state.chatCooldown = d.chatCooldown; }).catch(() => {});
     checkUnreadWarnings();
     checkSplash();
+    checkRepWarning();
+  }
+
+  function checkRepWarning() {
+    const rep = state.me && state.me.reputation;
+    if (rep == null || rep > 8) return;
+    if (window.__repWarned) return;
+    window.__repWarned = true;
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:fixed;inset:0;z-index:400;background:rgba(8,10,16,.96);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center';
+    wrap.innerHTML = `<div style="font-size:26px;font-weight:800;color:#ff5c7a">⚠ 信誉分警告</div>
+      <div style="font-size:17px">你的信誉分：<b>${rep} / 10</b></div>
+      <div style="font-size:13.5px;color:#c8d4ec;line-height:1.8;max-width:420px">信誉分低于 8 将被警告；低于 6 无法在世界聊天发言；低于 4 无法查看他人信息、无法加入群聊、无法修改个人信息；低于 3 仅可查看自己的信息；低于 2 名称将变为「低信誉玩家」且无法使用任何功能。</div>
+      <button class="btn" id="repWarnOk" style="min-width:200px">我知道了</button>`;
+    document.body.appendChild(wrap);
+    wrap.querySelector('#repWarnOk').onclick = () => wrap.remove();
   }
 
   async function checkSplash() {
@@ -1635,6 +1651,33 @@
   }
 
   document.addEventListener('click', async (e) => {
+    const up = e.target.closest('[data-repup]');
+    if (up) {
+      try { const d = await api('/api/admin/users/' + up.dataset.repup + '/reputation', { method: 'POST', body: { delta: 1 } }); toast('信誉分已调整为 ' + d.reputation, 'ok'); closeModal(); }
+      catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    const dn = e.target.closest('[data-repdown]');
+    if (dn) {
+      try { const d = await api('/api/admin/users/' + dn.dataset.repdown + '/reputation', { method: 'POST', body: { delta: -1 } }); toast('信誉分已调整为 ' + d.reputation, 'ok'); closeModal(); }
+      catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    const rs = e.target.closest('[data-repset]');
+    if (rs) {
+      const v = prompt('输入新的信誉分（0-10）');
+      if (v === null) return;
+      try { const d = await api('/api/admin/users/' + rs.dataset.repset + '/reputation', { method: 'POST', body: { value: Number(v) } }); toast('信誉分已设置为 ' + d.reputation, 'ok'); closeModal(); }
+      catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    const wd = e.target.closest('[data-wdel]');
+    if (wd) {
+      const [uid, wid] = wd.dataset.wdel.split(':');
+      try { await api('/api/admin/users/' + uid + '/warnings/' + wid, { method: 'DELETE' }); toast('警告记录已删除', 'ok'); closeModal(); renderAdmin(); }
+      catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
     const z = e.target.closest('[data-zoom]');
     if (z) { openImageFull(z.getAttribute('data-zoom')); return; }
     const p = e.target.closest('[data-pin]');
@@ -1760,7 +1803,7 @@
       : `<button class="btn danger" id="deleteBtn">注销账号</button>`;
 
     $('pageHost').innerHTML = `
-      <div class="page-title">个人信息</div>
+      <div class="page-title">个人信息</div>${(me.reputation ?? 10) <= 8 ? `<div class="glass panel" style="padding:12px 16px;margin-bottom:8px"><div class="row"><span>信誉分</span><span style="font-weight:800;color:${(me.reputation ?? 10) <= 5 ? '#ff5c7a' : '#ffd479'}">${me.reputation ?? 10} / 10</span></div></div>` : ''}
 
       <div class="glass panel">
         <div class="profile-head">
@@ -3113,6 +3156,14 @@
             <div class="row"><span>游玩时长</span><span>${fmtPlaytime(u.stats.playtime)}</span></div>
             <div class="row"><span>注册时间</span><span>${fmtDate(u.createdAt)}</span></div>
           </div>
+          <div class="glass panel" style="padding:16px">
+            <div class="row"><span>信誉分</span><span style="font-weight:800">${u.reputation ?? 10} / 10</span></div>
+            <div style="display:flex;gap:8px;margin-top:8px">
+              <button class="mini" data-repup="${u.id}">+1 信誉分</button>
+              <button class="mini red" data-repdown="${u.id}">-1 信誉分</button>
+              <button class="mini" data-repset="${u.id}">自定义</button>
+            </div>
+          </div>
           ${u.warnings.length ? `
             <div class="glass panel" style="padding:16px">
               <div class="panel-title">警告记录（${u.warnings.length}）</div>
@@ -3120,6 +3171,7 @@
                 <div class="warn-box" style="font-size:12.5px">
                   ${esc(w.text)}
                   <div style="margin-top:6px;font-size:11px;opacity:.7">${fmtTime(w.time)} · 来自 ${esc(w.from)}</div>
+                  <button class="mini red" data-wdel="${u.id}:${w.id}" style="margin-top:6px">删除记录</button>
                 </div>
               `).join('')}
             </div>
@@ -3205,6 +3257,10 @@
             <span>警告内容</span>
             <textarea id="warnText" maxlength="300" placeholder="例如：检测到异常行为，请立即停止，否则将被封禁。"></textarea>
           </label>
+          <label class="fld">
+            <span>扣除信誉分（默认 1）</span>
+            <input id="warnDeduct" type="number" min="0" max="10" value="1">
+          </label>
         </div>
         <div class="modal-actions">
           <button class="btn" data-close>取消</button>
@@ -3215,7 +3271,8 @@
         const text = $('warnText').value.trim();
         if (!text) return toast('警告内容不能为空', 'bad');
         try {
-          await api('/api/admin/users/' + id + '/warn', { method: 'POST', body: { text } });
+          const deduct = Number($('warnDeduct') ? $('warnDeduct').value : 1) || 1;
+          await api('/api/admin/users/' + id + '/warn', { method: 'POST', body: { text, deduct } });
           closeModal();
           toast('警告已发送给 ' + u.nickname, 'ok');
           renderAdmin(); // 修复：刷新列表，再次查看时能看到新警告
