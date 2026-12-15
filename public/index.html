@@ -1396,6 +1396,21 @@
     checkUnreadWarnings();
     checkSplash();
     checkRepWarning();
+    approveGameLogin();
+  }
+
+  async function approveGameLogin() {
+    try {
+      const params = new URLSearchParams(location.search);
+      const code = params.get('gamecode');
+      if (!code || !state.token) return;
+      const d = await api('/api/game/login/approve', { method: 'POST', body: { code } });
+      toast('已授权游戏登录（' + (d.nickname || '') + '），可以返回游戏', 'ok');
+      params.delete('gamecode');
+      history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params.toString() : ''));
+    } catch (e) {
+      if (!window.__gameLoginErrShown) { window.__gameLoginErrShown = true; toast(e.message || '游戏登录授权失败', 'bad'); }
+    }
   }
 
   function checkRepWarning() {
