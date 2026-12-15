@@ -1774,6 +1774,40 @@ app.post('/api/author/points/requests/:id', auth, (req, res) => {
   res.json({ ok: true, status: r.status });
 });
 
+/* ================= 游戏端网页登录 ================= */
+app.post('/api/game/login/new', (req, res) => {
+  if (!Array.isArray(db.gameLogins)) db.gameLogins = [];
+  const now = Date.now();
+  db.gameLogins = db.gameLogins.filter(g => now - g.createdAt < 30 * 60 * 1000);
+  const code = String(crypto.randomInt(100000, 1000000));
+  db.gameLogins.push({ code, status: 'pending', createdAt: now });
+  saveDB();
+  res.json({ code });
+});
+
+app.post('/api/game/login/approve', auth, (req, res) => {
+  if (!Array.isArray(db.gameLogins)) return res.status(404).json({ error: '登录码无效' });
+  const code = String((req.body || {}).code || '');
+  const g = db.gameLogins.find(x => x.code === code);
+  if (!g || Date.now() - g.createdAt > 30 * 60 * 1000) {
+    return res.status(404).json({ error: '登录码无效或已过期' });
+  }
+  g.status = 'approved';
+  g.userId = req.user.id;
+  g.token = signToken(req.user.id);
+  saveDB();
+  res.json({ ok: true, nickname: req.user.nickname });
+});
+
+app.get('/api/game/login/poll', (req, res) => {
+  const code = String(req.query.code || '');
+  const g = (db.gameLogins || []).find(x => x.code === code);
+  if (!g) return res.json({ status: 'none' });
+  if (Date.now() - g.createdAt > 30 * 60 * 1000) return res.json({ status: 'expired' });
+  if (g.status === 'approved') return res.json({ status: 'approved', token: g.token });
+  return res.json({ status: 'pending' });
+});
+
 /* ================= 兜底（修复后顺序） ================= */
 app.get('/favicon.ico', (req, res) => res.status(204).end());
 
