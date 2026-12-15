@@ -1249,11 +1249,14 @@ app.get('/api/author/codes', auth, adminOnly, async (req, res) => {
 
 /* ================= 游戏服务器 ================= */
 function serverView(g) {
+  const fresh = g.lastSeen && Date.now() - g.lastSeen < 70000;
   return {
     id: g.id, name: g.name, host: g.host, port: g.port,
     map: g.map || '竞技场', mode: g.mode || 'pvp',
     minPlayers: g.minPlayers || 1, maxPlayers: g.maxPlayers || 8,
-    status: g.status || 'stopped', updatedAt: g.updatedAt || g.createdAt
+    status: g.status || 'stopped', updatedAt: g.updatedAt || g.createdAt,
+    players: fresh ? (g.players || 0) : 0,
+    online: fresh && (g.players || 0) > 0
   };
 }
 
@@ -1262,6 +1265,24 @@ app.get('/api/servers', (req, res) => {
   // 公开只读：游戏客户端用于显示服务器列表
   const list = db.servers.map(serverView);
   res.json({ list });
+});
+
+/* 游戏主机上报在线人数（按端口匹配服务器条目） */
+app.post('/api/servers/report', (req, res) => {
+  const b = req.body || {};
+  const port = Number(b.port);
+  const players = Math.max(0, Math.min(64, Math.floor(Number(b.players) || 0)));
+  if (!port) return res.status(400).json({ error: '端口无效' });
+  let matched = 0;
+  db.servers.forEach(g => {
+    if (Number(g.port) === port && (!b.host || !g.host || g.host === b.host || !b.host)) {
+      g.players = players;
+      g.lastSeen = Date.now();
+      matched += 1;
+    }
+  });
+  saveDB();
+  res.json({ ok: true, matched });
 });
 
 /* 作者：新建 */
