@@ -8,6 +8,7 @@ const express = require('express');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -33,6 +34,64 @@ const ADMIN_EMAIL = '3546710072@qq.com';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '12121212We.';
 
 app.use(express.json({ limit: '4mb' }));
+
+/* 第五轮：所有 JSON 响应走统一出口 —— 加 ETag/304 与 gzip。
+ * 重复打开同一页（好友/公告/邮件/聊天）时只拿到 304，不再重新传整份数据。 */
+/* 响应缓存：JSON 序列化 + gzip + ETag 只算一次（短 TTL；任何写请求立刻清空）。
+ * 公告图片对象很大，重复拉同一页时这里直接命中，避免每次重新 stringify 7MB。 */
+const RESP_CACHE = new Map();
+const RESP_CACHE_TTL = 1500;
+function _clearRespCache() { RESP_CACHE.clear(); }
+process.on('exit', () => {});
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') _clearRespCache();
+  const originalJson = res.json.bind(res);
+  res.json = function (body) {
+    if (res.headersSent) return res;
+    const ae = String(req.headers['accept-encoding'] || '');
+    const useGzip = ae.includes('gzip');
+    const cacheKey = res.statusCode + ' ' + req.originalUrl + ' ' + (useGzip ? 'gz' : 'raw');
+    let entry = (req.method === 'GET' || req.method === 'HEAD') ? RESP_CACHE.get(cacheKey) : null;
+    if (entry && entry.exp < Date.now()) entry = null;
+    if (!entry) {
+      let text;
+      try { text = JSON.stringify(body); } catch (e) { return originalJson(body); }
+      const buf = Buffer.from(text, 'utf8');
+      const etag = '"' + crypto.createHash('sha1').update(buf).digest('hex') + '"';
+      entry = { etag, text: buf, gz: null };
+      if (buf.length > 1024 && useGzip) {
+        try { entry.gz = zlib.gzipSync(buf); } catch (e) { entry.gz = null; }
+      }
+    }
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      entry.exp = Date.now() + RESP_CACHE_TTL;
+      RESP_CACHE.set(cacheKey, entry);
+      if (RESP_CACHE.size > 256) RESP_CACHE.clear();
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('ETag', entry.etag);
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      res.setHeader('Cache-Control', 'no-cache');
+      if (String(req.headers['if-none-match'] || '') === entry.etag) {
+        res.statusCode = 304;
+        res.end();
+        return res;
+      }
+    }
+    if (entry.gz) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(entry.gz.length));
+      res.end(entry.gz);
+      return res;
+    }
+    res.setHeader('Content-Length', String(entry.text.length));
+    res.end(entry.text);
+    return res;
+  };
+  next();
+});
+
 app.use(express.static(PUBLIC_DIR));
 
 /* ===== 简单内存限流：同一 IP 每分钟最多 20 次敏感请求 ===== */
@@ -73,14 +132,60 @@ async function loadDB() {
     }
   }
 }
+/* 写入策略（第五轮性能优化）：
+ * 旧实现每次改动都 fs.writeFileSync(JSON.stringify(db, null, 2)) 同步写整库。
+ * 公告里带 base64 图片时库可达数 MB，一次写盘就会阻塞事件循环近 1 秒 ——
+ * 聊天/好友/邮件/公告的请求都被它拖住（实测 7.4MB 库发一条世界消息要 886ms）。
+ * 现在改成：标记脏 → 150ms 内合并写入 → 异步写临时文件再 rename；退出/异常时同步兜底。 */
+let _saveTimer = null;
+let _saveDirty = false;
+let _saveWriting = false;
 function saveDB() {
   if (useRedis) {
-    redis(['SET', REDIS_KEY, JSON.stringify(db)]).catch(e => console.error('Redis 写入失败：', e.message));
+    _redisDirty = true;
+    if (_redisTimer == null) {
+      _redisTimer = setTimeout(() => {
+        _redisTimer = null;
+        redis(['SET', REDIS_KEY, JSON.stringify(db)]).catch(e => console.error('Redis 写入失败：', e.message));
+      }, 300);
+    }
     return;
   }
-  try { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
-  catch (e) { console.error('写入数据失败：', e.message); }
+  _saveDirty = true;
+  if (_saveTimer != null) return;
+  _saveTimer = setTimeout(() => { _saveTimer = null; _flushSave(); }, 150);
 }
+let _redisDirty = false;
+let _redisTimer = null;
+function _flushSave() {
+  if (useRedis || !_saveDirty || _saveWriting) return;
+  _saveDirty = false;
+  _saveWriting = true;
+  let text;
+  try { text = JSON.stringify(db); } catch (e) { console.error('序列化失败：', e.message); _saveWriting = false; return; }
+  const tmp = DB_FILE + '.tmp';
+  fs.writeFile(tmp, text, 'utf8', (err) => {
+    if (err) {
+      console.error('写入数据失败：', err.message);
+      _saveWriting = false;
+      return;
+    }
+    fs.rename(tmp, DB_FILE, (err2) => {
+      if (err2) console.error('替换数据文件失败：', err2.message);
+      _saveWriting = false;
+      if (_saveDirty) { _saveWriting = true; _saveDirty = false; fs.writeFile(tmp, _dirtyText(), 'utf8', (e3) => { _saveWriting = false; if (e3) console.error('写入数据失败：', e3.message); else fs.rename(tmp, DB_FILE, () => {}); }); }
+    });
+  });
+}
+function _dirtyText() { try { return JSON.stringify(db); } catch (e) { return '{}'; } }
+function saveDBSync() {
+  if (useRedis) return;
+  try { fs.writeFileSync(DB_FILE, JSON.stringify(db)); } catch (e) { console.error('写入数据失败：', e.message); }
+}
+process.on('exit', () => { if (_saveDirty) saveDBSync(); });
+function _shutdownFlush() { if (_saveDirty) saveDBSync(); process.exit(0); }
+process.on('SIGINT', _shutdownFlush);
+process.on('SIGTERM', _shutdownFlush);
 
 /* ================= 密码 ================= */
 const KEYLEN = 64;
@@ -122,15 +227,23 @@ function maskEmail(email) {
 }
 function normalizeStats(s) {
   s = s || {};
+  const kills = Number(s.kills) || 0;
+  const deaths = Number(s.deaths) || 0;
+  const playtime = Math.max(0, Number(s.playtime) || 0);
+  // 新 KD 口径：累计 KD（每击杀 +0.1），不再用 kills/deaths 实时比率。
+  // 老数据没有 stats.kd 时，用旧比率（kills/deaths）作为迁移初值。
+  let kd;
+  if (typeof s.kd === 'number' && isFinite(s.kd)) kd = Math.round(s.kd * 100) / 100;
+  else kd = deaths ? Math.round((kills / deaths) * 100) / 100 : kills;
   return {
-    kills: Number(s.kills) || 0,
-    deaths: Number(s.deaths) || 0,
-    playtime: Number(s.playtime) || 0
+    kills,
+    deaths,
+    playtime,
+    kd
   };
 }
 function kdOf(stats) {
-  if (!stats.deaths) return stats.kills;
-  return Math.round((stats.kills / stats.deaths) * 100) / 100;
+  return normalizeStats(stats).kd;
 }
 
 /* ================= 视图 ================= */
@@ -181,6 +294,7 @@ function meView(u) {
     banReason: u.banReason || '',
     stats,
     kd: kdOf(stats),
+    gameOnline: gameOnlineOf(u),
     lastNicknameChange: u.lastNicknameChange || 0,
     nicknameAvailableAt: isAdmin ? 0 : (u.lastNicknameChange || 0) + WEEK,
     warnings: (u.warnings || []).slice().sort((a, b) => b.time - a.time).slice(0, 20),
@@ -211,33 +325,140 @@ function publicView(u) {
 
 /* ================= 会话 ================= */
 const SESSION_SECRET = process.env.SESSION_SECRET || 'nova-default-secret-change-me';
+// 游戏在线会话超时：NovaSync 每 4 秒轮询一次 /api/game/session/status 保活，
+// 掉线/退出后超过这个时间没有心跳，就允许该账号再次登录游戏。
+const GAME_SESSION_TIMEOUT_MS = Math.max(5000, Number(process.env.GAME_SESSION_TIMEOUT_MS) || 30000);
 
-// 无状态签名 token：服务重启/休眠后依然有效
+// 无状态签名 token（网页登录 / 旧版游戏 token）：服务重启/休眠后依然有效。
+// 格式：<userId>.<hmac(userId)>
 function signToken(userId) {
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(String(userId)).digest('hex');
   return userId + '.' + sig;
 }
+// 新版游戏会话 token：<userId>.<sessionId>.<hmac(userId + ':' + sessionId)>
+// 带 sessionId 才能实现“同账号只允许一个游戏在线会话”和顶号踢出。
+function signGameToken(userId, sid) {
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(String(userId) + ':' + sid).digest('hex');
+  return userId + '.' + sid + '.' + sig;
+}
 function verifyToken(token) {
   if (typeof token !== 'string') return null;
-  const i = token.lastIndexOf('.');
-  if (i <= 0) return null;
-  const uid = token.slice(0, i);
-  const sig = token.slice(i + 1);
-  const want = crypto.createHmac('sha256', SESSION_SECRET).update(uid).digest('hex');
-  if (sig.length !== want.length) return null;
-  return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want)) ? uid : null;
+  const parts = token.split('.');
+  if (parts.length === 2) {
+    // 旧 token（网页 / 旧版游戏）：uid.sig
+    const uid = parts[0];
+    const sig = parts[1];
+    if (!uid || !sig) return null;
+    const want = crypto.createHmac('sha256', SESSION_SECRET).update(uid).digest('hex');
+    if (sig.length !== want.length) return null;
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want)) ? { uid, sid: null, legacy: true } : null;
+  }
+  if (parts.length === 3) {
+    // 新游戏会话 token：uid.sid.sig
+    const uid = parts[0];
+    const sid = parts[1];
+    const sig = parts[2];
+    if (!uid || !sid || !sig) return null;
+    const want = crypto.createHmac('sha256', SESSION_SECRET).update(uid + ':' + sid).digest('hex');
+    if (sig.length !== want.length) return null;
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want)) ? { uid, sid, legacy: false } : null;
+  }
+  return null;
 }
 const createSession = userId => signToken(userId);
+
+/* ---------- 游戏在线会话（单登录 / 顶号） ---------- */
+function ensureGameSessions() {
+  if (!db.gameSessions || typeof db.gameSessions !== 'object' || Array.isArray(db.gameSessions)) db.gameSessions = {};
+  return db.gameSessions;
+}
+function sessionIsFresh(rec, now) {
+  return !!(rec && now - (Number(rec.lastSeen) || 0) <= GAME_SESSION_TIMEOUT_MS);
+}
+function activeGameSession(uid, now) {
+  now = now || Date.now();
+  const rec = ensureGameSessions()[uid];
+  return sessionIsFresh(rec, now) ? rec : null;
+}
+function gameOnlineOf(u) {
+  return !!activeGameSession(u && u.id);
+}
+function legacySessionId(token) {
+  return 'legacy-' + crypto.createHash('sha256').update(String(token)).digest('hex').slice(0, 16);
+}
+let _lastSessionSave = 0;
+function saveGameSessionsThrottled() {
+  const now = Date.now();
+  if (now - _lastSessionSave < 15000) return;
+  _lastSessionSave = now;
+  saveDB();
+}
+function startGameSession(user) {
+  ensureGameSessions();
+  const now = Date.now();
+  const sid = crypto.randomBytes(16).toString('hex');
+  db.gameSessions[user.id] = { sid, legacy: false, createdAt: now, lastSeen: now, playAt: 0 };
+  saveDB();
+  return sid;
+}
+/**
+ * 校验/登记游戏会话。
+ * - 新游戏 token：sid 必须与当前记录一致（否则被顶号 → session_conflict）；
+ *   lastSeen 超时 → session_expired（401）。
+ * - 旧 token（legacy）：第一次用于游戏接口时自动登记为 legacy 会话，同样参与单登录；
+ *   若当前会话已超时，允许旧 token 重新接管；若当前有其它活跃会话 → conflict。
+ */
+function resolveGameSession(user, parsed, token) {
+  ensureGameSessions();
+  const now = Date.now();
+  const rec = db.gameSessions[user.id];
+  if (parsed.sid) {
+    if (!rec || rec.sid !== parsed.sid) {
+      return { ok: false, status: 403, body: { error: '此账号已被其他人登陆', code: 'session_conflict', session: true } };
+    }
+    if (!sessionIsFresh(rec, now)) {
+      return { ok: false, status: 401, body: { error: '登录已过期，请重新登录', code: 'session_expired' } };
+    }
+    rec.lastSeen = now;
+    saveGameSessionsThrottled();
+    return { ok: true, rec };
+  }
+  const sid = legacySessionId(token);
+  if (!rec) {
+    db.gameSessions[user.id] = { sid, legacy: true, createdAt: now, lastSeen: now, playAt: 0 };
+    saveDB();
+    return { ok: true, rec: db.gameSessions[user.id] };
+  }
+  if (rec.sid === sid) {
+    // 旧 token 对应的会话：超时后允许续上（没有其它账号登录顶掉它）
+    rec.lastSeen = now;
+    saveGameSessionsThrottled();
+    return { ok: true, rec };
+  }
+  if (!sessionIsFresh(rec, now)) {
+    // 之前的会话已超时，旧 token 可以重新接管
+    db.gameSessions[user.id] = { sid, legacy: true, createdAt: now, lastSeen: now, playAt: 0 };
+    saveDB();
+    return { ok: true, rec: db.gameSessions[user.id] };
+  }
+  return { ok: false, status: 403, body: { error: '此账号已被其他人登陆', code: 'session_conflict', session: true } };
+}
 
 function auth(req, res, next) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
-  const uid = verifyToken(token);
-  if (!uid) return res.status(401).json({ error: '登录已过期，请重新登录' });
-  const user = db.users.find(u => u.id === uid);
+  const parsed = verifyToken(token);
+  if (!parsed) return res.status(401).json({ error: '登录已过期，请重新登录' });
+  const user = db.users.find(u => u.id === parsed.uid);
   if (!user) return res.status(401).json({ error: '账号不存在' });
   if (user.banned) {
-    return res.status(403).json({ error: '该账号已被封禁' + (user.banReason ? '：' + user.banReason : ''), banned: true });
+    return res.status(403).json({ error: '此账号已被封禁', banned: true, code: 'banned', banReason: user.banReason || '' });
+  }
+  // 只有带 sessionId 的新游戏 token 才受游戏单会话约束；网页 token（旧 2 段格式）永不受限。
+  if (parsed.sid) {
+    const sess = resolveGameSession(user, parsed, token);
+    if (!sess.ok) return res.status(sess.status).json(sess.body);
+    req.gameSession = sess.rec;
   }
   if (user.reputation == null) user.reputation = 10;
   if (repOf(user) <= 2 && String(user.email || '').toLowerCase() !== ADMIN_EMAIL) {
@@ -250,7 +471,32 @@ function auth(req, res, next) {
       return res.status(403).json({ error: '信誉分过低，仅可查看自己的信息', limited: true, reputation: repOf(user) });
     }
   }
-  req.user = user; req.token = token; next();
+  req.user = user; req.token = token; req.tokenInfo = parsed; next();
+}
+/** 游戏接口鉴权：不做低信誉限制，校验单会话，封禁返回精确文案“此账号已被封禁”。 */
+function gameAuth(req, res, next) {
+  const h = req.headers.authorization || '';
+  const token = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+  const parsed = verifyToken(token);
+  if (!parsed) return res.status(401).json({ error: '登录已过期，请重新登录', code: 'invalid_token' });
+  const user = db.users.find(u => u.id === parsed.uid);
+  if (!user) return res.status(401).json({ error: '账号不存在', code: 'invalid_token' });
+  if (user.banned) {
+    return res.status(403).json({ error: '此账号已被封禁', banned: true, code: 'banned', banReason: user.banReason || '' });
+  }
+  const sess = resolveGameSession(user, parsed, token);
+  if (!sess.ok) return res.status(sess.status).json(sess.body);
+  req.user = user; req.token = token; req.tokenInfo = parsed; req.gameSession = sess.rec; next();
+}
+/** 网页授权游戏登录用：允许已封禁账号的旧网页 token 走到路由里，以便把登录码标为 rejected 让游戏端拿到精确文案。 */
+function authAllowBanned(req, res, next) {
+  const h = req.headers.authorization || '';
+  const token = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+  const parsed = verifyToken(token);
+  if (!parsed) return res.status(401).json({ error: '登录已过期，请重新登录' });
+  const user = db.users.find(u => u.id === parsed.uid);
+  if (!user) return res.status(401).json({ error: '账号不存在' });
+  req.user = user; req.token = token; req.tokenInfo = parsed; next();
 }
 function adminOnly(req, res, next) {
   if (!req.user || !req.user.isAdmin) return res.status(403).json({ error: '需要管理员权限' });
@@ -385,7 +631,14 @@ app.post('/api/login', rateLimit, (req, res) => {
     return res.status(400).json({ error: '账号或密码错误' });
   }
   if (user.banned) {
-    return res.status(403).json({ error: '该账号已被封禁' + (user.banReason ? '：' + user.banReason : '') });
+    // 如果这次网页登录是从游戏登录码跳转过来的，顺手把该登录码标为 rejected，
+    // 让游戏端轮询能立刻显示精确提示“此账号已被封禁”。（已校验密码，无法被随意滥用）
+    const gc = String(b.gamecode || '');
+    if (gc && Array.isArray(db.gameLogins)) {
+      const g = db.gameLogins.find(x => x.code === gc);
+      if (g && g.status !== 'approved') rejectGameLogin(g, 'banned', '此账号已被封禁');
+    }
+    return res.status(403).json({ error: '此账号已被封禁', banned: true, code: 'banned', banReason: user.banReason || '' });
   }
 
   if (user.isAdmin) {
@@ -416,7 +669,7 @@ app.post('/api/login/code/send', rateLimit, async (req, res) => {
   const email = String((req.body || {}).email || '').trim();
   const user = db.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
   if (!user) return res.status(404).json({ error: '该邮箱未注册' });
-  if (user.banned) return res.status(403).json({ error: '该账号已被封禁' });
+  if (user.banned) return res.status(403).json({ error: '此账号已被封禁', banned: true, code: 'banned', banReason: user.banReason || '' });
   try {
     const r = await fetch(OTP_URL + '/send_code', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -437,7 +690,7 @@ app.post('/api/login/code', rateLimit, async (req, res) => {
   const code = String(b.code || '').trim();
   const user = db.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
   if (!user) return res.status(404).json({ error: '该邮箱未注册' });
-  if (user.banned) return res.status(403).json({ error: '该账号已被封禁' });
+  if (user.banned) return res.status(403).json({ error: '此账号已被封禁', banned: true, code: 'banned', banReason: user.banReason || '' });
   try {
     const r = await fetch(OTP_URL + '/verify_code', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -592,11 +845,23 @@ app.post('/api/me/delete', auth, (req, res) => {
 /* 公告 */
 app.get('/api/announcements', auth, (req, res) => {
   const myId = req.user.id;
-  const list = db.announcements.slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.time - a.time).map(a => ({
-    ...a,
-    ackCount: Array.isArray(a.acks) ? a.acks.length : 0,
-    acked: Array.isArray(a.acks) && a.acks.includes(myId)
-  }));
+  // 第五轮：?lite=1 时列表不带 base64 图片和 acks 明细（改为 imageCount/imageBase），
+  // 图片按需走 /api/announcements/:id/image/:idx 逐张取，公告列表从数 MB 降到几十 KB。
+  const lite = String(req.query.lite || '') === '1';
+  const list = db.announcements.slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.time - a.time).map(a => {
+    const acks = Array.isArray(a.acks) ? a.acks : [];
+    const out = {
+      ...a,
+      ackCount: acks.length,
+      acked: acks.includes(myId)
+    };
+    if (lite) {
+      out.images = [];
+      out.imageCount = Array.isArray(a.images) ? a.images.length : 0;
+      delete out.acks;
+    }
+    return out;
+  });
   res.json({ list });
 });
 
@@ -608,7 +873,32 @@ app.get('/api/announcements/splash', auth, (req, res) => {
     .sort((a, b) => b.time - a.time)
     .find(a => !(Array.isArray(a.acks) && a.acks.includes(myId)));
   if (!item) return res.json({ item: null });
-  res.json({ item: { ...item, ackCount: Array.isArray(item.acks) ? item.acks.length : 0 } });
+  const lite = String(req.query.lite || '') === '1';
+  const out = { ...item, ackCount: Array.isArray(item.acks) ? item.acks.length : 0 };
+  if (lite) {
+    out.images = [];
+    out.imageCount = Array.isArray(item.images) ? item.images.length : 0;
+    delete out.acks;
+  }
+  res.json({ item: out });
+});
+
+/* 公告图片按索引取（lite 列表 + 图片懒加载用） */
+app.get('/api/announcements/:id/image/:idx', auth, (req, res) => {
+  const a = db.announcements.find(x => x.id === req.params.id);
+  const idx = Number(req.params.idx);
+  if (!a || !Array.isArray(a.images) || !(idx >= 0) || idx >= a.images.length) {
+    return res.status(404).json({ error: '图片不存在' });
+  }
+  const src = String(a.images[idx] || '');
+  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]*)$/.exec(src);
+  if (!m) return res.status(404).json({ error: '图片格式不支持' });
+  let buf;
+  try { buf = Buffer.from(m[2], 'base64'); } catch (e) { return res.status(404).json({ error: '图片解析失败' }); }
+  res.setHeader('Content-Type', m[1]);
+  res.setHeader('Cache-Control', 'private, max-age=604800');
+  res.setHeader('Content-Length', String(buf.length));
+  res.end(buf);
 });
 
 /* 确认公告 */
@@ -677,13 +967,14 @@ app.get('/api/leaderboard', auth, (req, res) => {
     .filter(u => !u.banned && !u.hidden)
     .map(u => {
       const stats = normalizeStats(u.stats);
-      return { user: publicView(u), stats, kd: kdOf(stats) };
+      return { user: publicView(u), stats, kd: kdOf(stats), points: typeof u.points === 'number' ? u.points : 0 };
     });
   const key = {
     kd: r => r.kd,
     kills: r => r.stats.kills,
     deaths: r => r.stats.deaths,
-    playtime: r => r.stats.playtime
+    playtime: r => r.stats.playtime,
+    points: r => r.points
   }[sort] || (r => r.kd);
   rows.sort((a, b) => key(b) - key(a));
   const list = rows.slice(0, limit).map((r, i) => ({
@@ -692,7 +983,8 @@ app.get('/api/leaderboard', auth, (req, res) => {
     kd: r.kd,
     kills: r.stats.kills,
     deaths: r.stats.deaths,
-    playtime: r.stats.playtime
+    playtime: r.stats.playtime,
+    points: r.points
   }));
   res.json({ list, sort });
 });
@@ -1087,6 +1379,7 @@ app.get('/api/groups/:id/messages', auth, (req, res) => {
 app.post('/api/groups/:id/messages', auth, (req, res) => {
   if (repOf(req.user) <= 3) return res.status(403).json({ error: '信誉分过低，无法在群聊发送信息', reputation: repOf(req.user) });
   if (chatCooldownBlocked(req, res)) return;
+  if (req.user.muted) return res.status(403).json({ error: '你已被禁言，无法发言', muted: true, code: 'muted' });
   const g = db.groups.find(x => x.id === req.params.id);
   if (!g) return res.status(404).json({ error: '群聊不存在' });
   if (!(g.members || []).includes(req.user.id)) return res.status(403).json({ error: '你不在该群' });
@@ -1806,18 +2099,51 @@ app.post('/api/game/login/new', (req, res) => {
   res.json({ code });
 });
 
-app.post('/api/game/login/approve', auth, (req, res) => {
+function rejectGameLogin(g, codeName, message) {
+  g.status = 'rejected';
+  g.reason = codeName;
+  g.message = message;
+  g.rejectedAt = Date.now();
+  saveDB();
+}
+
+app.post('/api/game/login/approve', authAllowBanned, (req, res) => {
   if (!Array.isArray(db.gameLogins)) return res.status(404).json({ error: '登录码无效' });
   const code = String((req.body || {}).code || '');
   const g = db.gameLogins.find(x => x.code === code);
   if (!g || Date.now() - g.createdAt > 30 * 60 * 1000) {
     return res.status(404).json({ error: '登录码无效或已过期' });
   }
+  if (g.status === 'approved') {
+    // 同一个登录码：只有原账号可重试（例如上次授权后游戏没来得及取 token 且会话已超时）；
+    // 其他账号不能抢用已授权过的登录码；原账号已有在线会话时给精确的顶号提示。
+    if (g.userId !== req.user.id) {
+      return res.status(400).json({ error: '登录码已被使用，请在游戏内重新获取', code: 'code_used' });
+    }
+    if (activeGameSession(req.user.id)) {
+      return res.status(409).json({ error: '此账号已被其他人登陆', message: '此账号已被其他人登陆', code: 'session_conflict', session: true });
+    }
+  }
+  if (req.user.banned) {
+    rejectGameLogin(g, 'banned', '此账号已被封禁');
+    return res.status(403).json({ error: '此账号已被封禁', message: '此账号已被封禁', code: 'banned', banned: true });
+  }
+  // 同一账号同一时间只允许一个游戏在线会话（网页登录/管理操作不受影响）
+  const active = activeGameSession(req.user.id);
+  if (active) {
+    rejectGameLogin(g, 'session_conflict', '此账号已被其他人登陆');
+    return res.status(409).json({ error: '此账号已被其他人登陆', message: '此账号已被其他人登陆', code: 'session_conflict', session: true });
+  }
+  const sid = startGameSession(req.user);
   g.status = 'approved';
   g.userId = req.user.id;
-  g.token = signToken(req.user.id);
+  g.sessionId = sid;
+  g.token = signGameToken(req.user.id, sid);
+  g.reason = '';
+  g.message = '';
+  g.approvedAt = Date.now();
   saveDB();
-  res.json({ ok: true, nickname: req.user.nickname });
+  res.json({ ok: true, nickname: req.user.nickname, sessionId: sid, muted: !!req.user.muted });
 });
 
 app.get('/api/game/login/poll', (req, res) => {
@@ -1825,8 +2151,118 @@ app.get('/api/game/login/poll', (req, res) => {
   const g = (db.gameLogins || []).find(x => x.code === code);
   if (!g) return res.json({ status: 'none' });
   if (Date.now() - g.createdAt > 30 * 60 * 1000) return res.json({ status: 'expired' });
-  if (g.status === 'approved') return res.json({ status: 'approved', token: g.token });
+  if (g.status === 'rejected') {
+    return res.json({ status: 'rejected', code: g.reason || 'rejected', message: g.message || '', error: g.message || '' });
+  }
+  if (g.status === 'approved') {
+    const user = db.users.find(u => u.id === g.userId);
+    if (!user) return res.json({ status: 'rejected', code: 'login_expired', message: '账号不存在', error: '账号不存在' });
+    if (user.banned) {
+      rejectGameLogin(g, 'banned', '此账号已被封禁');
+      return res.json({ status: 'rejected', code: 'banned', message: '此账号已被封禁', error: '此账号已被封禁' });
+    }
+    ensureGameSessions();
+    const rec = db.gameSessions[user.id];
+    if (!rec || rec.sid !== g.sessionId) {
+      return res.json({ status: 'rejected', code: 'session_conflict', message: '此账号已被其他人登陆', error: '此账号已被其他人登陆' });
+    }
+    // 游戏端正在轮询取 token，视为在线活动，刷新会话时间
+    rec.lastSeen = Date.now();
+    saveGameSessionsThrottled();
+    return res.json({ status: 'approved', token: g.token, sessionId: g.sessionId, nickname: user.nickname, muted: !!user.muted });
+  }
   return res.json({ status: 'pending' });
+});
+
+/* ================= 游戏会话状态 / 心跳 / 战绩上报 ================= */
+/* NovaSync 轮询账号状态：返回 banned/muted/session，同时为游戏会话保活。 */
+app.get('/api/game/session/status', gameAuth, (req, res) => {
+  const u = req.user;
+  const st = normalizeStats(u.stats);
+  res.json({
+    ok: true,
+    serverTime: Date.now(),
+    muted: !!u.muted,
+    banned: false,
+    banReason: '',
+    sessionId: req.gameSession.sid,
+    sessionTimeoutMs: GAME_SESSION_TIMEOUT_MS,
+    user: {
+      id: u.id, nickname: u.nickname, avatar: u.avatar || '🎮', isAdmin: !!u.isAdmin,
+      muted: !!u.muted, banned: false, points: typeof u.points === 'number' ? u.points : 0,
+      kd: st.kd, stats: st
+    }
+  });
+});
+
+/* 击杀上报：每次击杀 +0.1 KD、+1 简分、kills+1。仅联机时由 NovaSync 调用。 */
+const killRate = new Map(); // userId -> [{t, n}]，内存防刷
+app.post('/api/game/stats/kill', gameAuth, (req, res) => {
+  const now = Date.now();
+  const b = req.body || {};
+  let count = Math.floor(Number(b.count) || 1);
+  if (!isFinite(count) || count < 1) count = 1;
+  count = Math.min(5, count);
+  const uid = req.user.id;
+  const hist = (killRate.get(uid) || []).filter(e => now - e.t < 10000);
+  const recent = hist.reduce((a, e) => a + e.n, 0);
+  if (recent + count > 30) {
+    return res.status(429).json({ error: '击杀上报过于频繁，请稍后再试', code: 'rate_limited' });
+  }
+  hist.push({ t: now, n: count });
+  killRate.set(uid, hist);
+  if (killRate.size > 5000) killRate.clear();
+
+  const u = req.user;
+  const st = normalizeStats(u.stats);
+  st.kills += count;
+  st.kd = Math.round((st.kd + 0.1 * count) * 100) / 100;
+  u.stats = st;
+  ensurePoints(u);
+  u.points += count;
+  saveDB();
+  res.json({
+    ok: true, addedKills: count, kills: st.kills, deaths: st.deaths,
+    kd: st.kd, points: u.points, playtime: st.playtime, stats: st
+  });
+});
+
+/* 在线时长心跳：服务端按两次心跳间隔累计（上限 15 秒/次），不信客户端秒数。
+ * active:true 开始/继续计时；active:false 或超过 30 秒没心跳则停止累计。 */
+app.post('/api/game/stats/heartbeat', gameAuth, (req, res) => {
+  const now = Date.now();
+  const active = (req.body || {}).active !== false;
+  const sess = req.gameSession;
+  const u = req.user;
+  const st = normalizeStats(u.stats);
+  let added = 0;
+  if (active) {
+    if (sess.playAt && now > sess.playAt) {
+      const gap = now - sess.playAt;
+      if (gap <= 30000) added = Math.min(gap, 15000) / 1000;
+    }
+    sess.playAt = now;
+  } else {
+    sess.playAt = 0;
+  }
+  if (added > 0) {
+    st.playtime = Math.round((st.playtime + added) * 100) / 100;
+    u.stats = st;
+  }
+  ensurePoints(u);
+  saveDB();
+  res.json({
+    ok: true, active, addedSeconds: added, playtime: st.playtime,
+    kills: st.kills, kd: st.kd, points: u.points, stats: st
+  });
+});
+
+/* 主动结束游戏会话（可选，游戏退出登录时调用；不调用则靠超时自动释放）。 */
+app.post('/api/game/session/logout', gameAuth, (req, res) => {
+  ensureGameSessions();
+  delete db.gameSessions[req.user.id];
+  saveDB();
+  res.json({ ok: true });
 });
 
 /* ================= 兜底（修复后顺序） ================= */
@@ -1865,8 +2301,11 @@ app.use((err, req, res, next) => {
   if (!Array.isArray(db.feedback)) db.feedback = [];
   if (!Array.isArray(db.groups)) db.groups = [];
   if (!Array.isArray(db.servers)) db.servers = [];
+  if (!Array.isArray(db.gameLogins)) db.gameLogins = [];
+  ensureGameSessions();
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3 };
   if (typeof db.settings.chatCooldown !== 'number') db.settings.chatCooldown = 3;
+  let statsMigrated = false;
   db.users.forEach(u => {
     if (!Array.isArray(u.friends)) u.friends = [];
     if (!Array.isArray(u.friendRequests)) u.friendRequests = [];
@@ -1877,7 +2316,18 @@ app.use((err, req, res, next) => {
     if (!u.isAdmin && Array.isArray(u.tags)) {
       u.tags = u.tags.filter(t => t !== '管理员' && t !== '作者');
     }
+    // 战绩迁移：补 stats.kd（新累计 KD 口径，旧数据以 kills/deaths 比率为初值）、
+    // playtime 统一为秒；并补齐 points/streak。
+    const before = u.stats || {};
+    const norm = normalizeStats(before);
+    if (typeof before.kd !== 'number' || typeof before.kills !== 'number'
+      || typeof before.deaths !== 'number' || typeof before.playtime !== 'number') {
+      statsMigrated = true;
+    }
+    u.stats = norm;
+    ensurePoints(u);
   });
+  if (statsMigrated) saveDB();
   ensureAdmin();
   app.listen(PORT, () => {
   console.log('');
