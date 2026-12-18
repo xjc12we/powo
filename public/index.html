@@ -1237,6 +1237,8 @@
 
       state.token = data.token;
       state.me = data.user;
+      invalidateCache('');
+      annImgCache.clear();
       localStorage.setItem('nova_token', data.token);
       loginForm.reset();
       loginCodeField.classList.add('hidden');
@@ -3559,6 +3561,8 @@
     state.token = '';
     state.me = null;
     state.page = 'home';
+    invalidateCache('');
+    annImgCache.clear();
     localStorage.removeItem('nova_token');
     $('mainView').classList.add('hidden');
     $('authView').classList.remove('hidden');
