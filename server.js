@@ -50,7 +50,11 @@ app.use((req, res, next) => {
     if (res.headersSent) return res;
     const ae = String(req.headers['accept-encoding'] || '');
     const useGzip = ae.includes('gzip');
-    const cacheKey = res.statusCode + ' ' + req.originalUrl + ' ' + (useGzip ? 'gz' : 'raw');
+    // 关键：缓存键必须带上调用者身份 —— /api/me、/api/friends、/api/chat/* 等响应与 Authorization 强相关；
+    // 之前只按 URL 缓存，1.5 秒内换账号会拿到上一个人的数据（头像/昵称串号）。
+    const authRaw = String(req.headers.authorization || '');
+    const authKey = authRaw ? crypto.createHash('sha1').update(authRaw).digest('hex').slice(0, 16) : '';
+    const cacheKey = res.statusCode + ' ' + req.originalUrl + ' ' + authKey + ' ' + (useGzip ? 'gz' : 'raw');
     let entry = (req.method === 'GET' || req.method === 'HEAD') ? RESP_CACHE.get(cacheKey) : null;
     if (entry && entry.exp < Date.now()) entry = null;
     if (!entry) {
