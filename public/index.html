@@ -160,6 +160,7 @@
   .top-name{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px}
   .badge-dot{position:absolute;top:-6px;right:-6px;min-width:16px;height:16px;border-radius:9px;background:#ff4d5e;color:#fff;font-size:9.5px;line-height:16px;text-align:center;padding:0 4px;font-weight:800;pointer-events:none;box-shadow:0 0 0 2px rgba(6,10,18,.85),0 2px 6px rgba(255,60,90,.45)}
 .avatar-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;
+    padding:0;overflow:hidden;
     width:38px;height:38px;border-radius:13px;font-size:18px;cursor:pointer;
     background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);
     display:grid;place-items:center;transition:.2s;
@@ -316,14 +317,18 @@
   textarea:focus{border-color:rgba(91,140,255,.7);background:rgba(91,140,255,.1)}
 
   .profile-head{display:flex;align-items:center;gap:14px}
+  .profile-head > div{flex:1;min-width:0}
   .avatar-lg{
-    width:64px;height:64px;border-radius:22px;font-size:32px;cursor:pointer;
+    position:relative;flex:0 0 64px;width:64px;height:64px;border-radius:22px;font-size:32px;cursor:pointer;
+    padding:0;overflow:hidden;border:1px solid rgba(255,255,255,.2);
     background:linear-gradient(160deg,rgba(255,255,255,.16),rgba(255,255,255,.05));
-    border:1px solid rgba(255,255,255,.2);display:grid;place-items:center;transition:.2s;
+    display:grid;place-items:center;transition:.2s;
     box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 10px 26px -12px rgba(0,0,0,.7);
   }
+  .avatar-lg img{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:cover;display:block;border-radius:inherit}
   .avatar-lg:hover{transform:translateY(-2px);background:rgba(255,255,255,.14)}
-  .profile-name{font-size:17px;font-weight:800;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+  .profile-name{font-size:17px;font-weight:800;display:flex;align-items:center;gap:7px;flex-wrap:wrap;word-break:break-all}
+  .avatar-btn img,.user-avatar img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
   .tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
 
   .row-input{display:flex;gap:10px;align-items:center}
@@ -354,6 +359,7 @@
   .user-item{padding:15px;display:flex;justify-content:space-between;gap:12px;align-items:center;border-radius:18px;flex-wrap:wrap}
   .user-left{display:flex;align-items:center;gap:11px;min-width:0}
   .user-avatar{
+    padding:0;overflow:hidden;
     width:42px;height:42px;border-radius:14px;font-size:20px;display:grid;place-items:center;
     background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.16);flex:0 0 auto;
   }
@@ -696,10 +702,13 @@
     const d = new Date(ts);
     return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
   }
-  function fmtPlaytime(min) {
-    min = Number(min) || 0;
-    const h = Math.floor(min / 60), m = min % 60;
-    return h ? `${h}h ${m}m` : `${m}m`;
+  // playtime 单位统一为秒（游戏端 /api/game/stats/heartbeat 按秒累计）
+  function fmtPlaytime(sec) {
+    sec = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    if (h) return `${h}h ${m}m`;
+    if (m) return `${m}m ${s}s`;
+    return `${s}s`;
   }
   function groupId(id) {
     return String(id).replace(/(\d{4})(?=\d)/g, '$1 ');
@@ -734,9 +743,71 @@
       if (res.status === 401 && state.me) { logoutLocal(); }
       const err = new Error(data.error || '请求失败');
       err.nextAt = data.nextAt;
+      err.status = res.status;
+      err.code = data.code || '';
+      err.banned = !!data.banned;
+      err.banReason = data.banReason || '';
+      err.session = !!data.session;
       throw err;
     }
     return data;
+  }
+
+  /* ===== 第五轮：列表缓存 + 公告图片懒加载（提升聊天/好友/公告/邮箱加载速度） ===== */
+  const _listCache = new Map();
+  async function apiCached(path, ttlMs = 15000) {
+    const now = Date.now();
+    const hit = _listCache.get(path);
+    if (hit && hit.exp > now) return hit.data;
+    const data = await api(path);
+    _listCache.set(path, { data, exp: now + ttlMs });
+    return data;
+  }
+  function invalidateCache(prefix) {
+    for (const k of Array.from(_listCache.keys())) {
+      if (!prefix || String(k).startsWith(prefix)) _listCache.delete(k);
+    }
+  }
+  const annImgCache = new Map();
+  async function annImageUrl(id, idx) {
+    const key = id + ':' + idx;
+    if (annImgCache.has(key)) return annImgCache.get(key);
+    try {
+      const res = await fetch('/api/announcements/' + encodeURIComponent(id) + '/image/' + idx, {
+        headers: { Authorization: 'Bearer ' + state.token }
+      });
+      if (!res.ok) return '';
+      const blob = await res.blob();
+      const obj = URL.createObjectURL(blob);
+      annImgCache.set(key, obj);
+      return obj;
+    } catch (e) { return ''; }
+  }
+  async function hydrateAnnImages(root) {
+    const scope = root || document;
+    const imgs = scope.querySelectorAll('img[data-ann-img]');
+    for (const img of imgs) {
+      if (img.dataset.loaded) continue;
+      const parts = String(img.dataset.annImg).split(':');
+      if (parts.length < 2) continue;
+      const url = await annImageUrl(parts[0], parts[1]);
+      if (url) {
+        img.src = url;
+        img.dataset.zoom = url;
+        img.dataset.loaded = '1';
+      }
+    }
+  }
+  function annImagesHtml(a, margin) {
+    const count = (Array.isArray(a.images) && a.images.length) ? a.images.length : Number(a.imageCount || 0);
+    if (!count) return '';
+    const cells = [];
+    if (Array.isArray(a.images) && a.images.length) {
+      a.images.forEach(src => cells.push(`<img src="${src}" data-zoom="${src}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;cursor:zoom-in">`));
+    } else {
+      for (let i = 0; i < count; i++) cells.push(`<img data-ann-img="${esc(a.id)}:${i}" alt="" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;cursor:zoom-in;background:rgba(255,255,255,.06)">`);
+    }
+    return `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:${margin || '8px'} 0">${cells.join('')}</div>`;
   }
 
   function openModal(html) {
@@ -1150,6 +1221,8 @@
     try {
       const body = { account, password };
       if (code) body.code = code;
+      const gc = new URLSearchParams(location.search).get('gamecode');
+      if (gc) body.gamecode = gc;
       const data = await api('/api/login', { method: 'POST', body });
 
       if (data.needCode) {
@@ -1392,24 +1465,70 @@
     renderTop();
     renderPage(state.page);
     startNotifier();
+    startLiveSync();
     api('/api/settings').then(d => { state.chatCooldown = d.chatCooldown; }).catch(() => {});
+    // 第五轮：后台预取常用列表，进入好友/邮件/公告页时直接命中缓存。
+    setTimeout(() => {
+      if (!state.token || !state.me) return;
+      apiCached('/api/friends', 8000).catch(() => {});
+      apiCached('/api/mails', 10000).catch(() => {});
+      apiCached('/api/announcements?lite=1', 10000).catch(() => {});
+      apiCached('/api/chat/global', 4000).catch(() => {});
+    }, 300);
     checkUnreadWarnings();
     checkSplash();
     checkRepWarning();
     approveGameLogin();
   }
 
+  /* 实时同步：游戏端上报的 KD/时长/简分、禁言/封禁/游戏在线状态每 5 秒刷新 */
+  let liveTimer = null;
+  function isEditingField() {
+    const a = document.activeElement;
+    return !!(a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable));
+  }
+  function startLiveSync() {
+    if (liveTimer) return;
+    liveTimer = setInterval(async () => {
+      if (!state.token || !state.me || document.hidden) return;
+      try {
+        const d = await api('/api/me');
+        const nu = d.user;
+        const sig = o => JSON.stringify({ s: o.stats, kd: o.kd, p: o.points, m: o.muted, g: o.gameOnline });
+        const changed = sig(state.me) !== sig(nu);
+        state.me = nu;
+        if (state.page === 'home' && !document.hidden) renderLeaderboardTop();
+        if (!changed) return;
+        const sy = window.scrollY;
+        renderTop();
+        if (state.page === 'home') renderHome();
+        else if (state.page === 'profile' && !isEditingField()) renderProfile();
+        window.scrollTo(0, sy);
+      } catch (e) {
+        if (e.banned) {
+          if (!window.__bannedShown) { window.__bannedShown = true; toast('此账号已被封禁', 'bad'); }
+          logoutLocal();
+        }
+      }
+    }, 5000);
+  }
+
   async function approveGameLogin() {
+    const params = new URLSearchParams(location.search);
+    const code = params.get('gamecode');
+    if (!code || !state.token) return;
     try {
-      const params = new URLSearchParams(location.search);
-      const code = params.get('gamecode');
-      if (!code || !state.token) return;
       const d = await api('/api/game/login/approve', { method: 'POST', body: { code } });
       toast('已授权游戏登录（' + (d.nickname || '') + '），可以返回游戏', 'ok');
       params.delete('gamecode');
       history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params.toString() : ''));
     } catch (e) {
-      if (!window.__gameLoginErrShown) { window.__gameLoginErrShown = true; toast(e.message || '游戏登录授权失败', 'bad'); }
+      const msg = e.message || '游戏登录授权失败';
+      if (!window.__gameLoginErrShown) {
+        window.__gameLoginErrShown = true;
+        toast(msg, 'bad');
+        openModal(`<h3>游戏登录授权失败</h3><p class="modal-sub">${esc(msg)}</p><div class="modal-actions"><button class="btn" data-close>我知道了</button></div>`);
+      }
     }
   }
 
@@ -1430,7 +1549,7 @@
 
   async function checkSplash() {
     try {
-      const d = await api('/api/announcements/splash');
+      const d = await api('/api/announcements/splash?lite=1');
       if (!d.item) return;
       const a = d.item;
       openModal(`
@@ -1439,12 +1558,13 @@
         <div class="terms-list" style="max-height:44vh">
           <div class="terms-item">${esc(a.content)}</div>
         </div>
-        ${(a.images && a.images.length) ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0">${a.images.map(src => `<img src="${src}" data-zoom="${src}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;cursor:zoom-in">`).join('')}</div>` : ''}
+        ${annImagesHtml(a, '10px')}
         <div class="hint" style="margin-top:10px">已确认 ${a.ackCount || 0} 人</div>
         <div class="modal-actions">
           <button class="btn" id="splashAck">我知道了</button>
         </div>
       `);
+      hydrateAnnImages(document);
       $('splashAck').addEventListener('click', async () => {
         try { await api('/api/announcements/' + a.id + '/ack', { method: 'POST' }); } catch (e) {}
         closeModal();
@@ -1534,7 +1654,7 @@
         </div>
         <div class="kd-block">
           <div>
-            <div class="kd-label">K / D 比率</div>
+            <div class="kd-label">KD（每击杀 +0.1）</div>
             <div style="font-size:11.5px;color:#9fb0d0;margin-top:6px">
               ${s.kills} 击杀 / ${s.deaths} 死亡
             </div>
@@ -1559,18 +1679,24 @@
           <div class="stat-val">${s.deaths}</div>
           <div class="stat-key">被击杀数</div>
         </div>
+        <div class="glass stat">
+          <div class="stat-ico">🏅</div>
+          <div class="stat-val">${me.points ?? 0}</div>
+          <div class="stat-key">简分</div>
+        </div>
       </div>
 
       <div class="glass panel">
         <div class="panel-title" style="display:flex;justify-content:space-between;align-items:center">
-          <span>全服排行榜</span><span style="font-size:11px;color:var(--muted)">按 K/D</span>
+          <span>全服排行榜</span><span style="font-size:11px;color:var(--muted)">按 KD · 每击杀 +0.1</span>
         </div>
         <div class="list" id="lbTop"><div class="empty">加载中…</div></div>
         <button class="btn sm" id="lbAll" style="align-self:flex-end">查看全部</button>
       </div>
 
       <div class="glass panel">
-        <div class="row"><span>账号状态</span><span style="color:var(--ok)">● 正常</span></div>
+        <div class="row"><span>账号状态</span><span style="color:${me.muted ? '#ffcc66' : 'var(--ok)'}">${me.muted ? '🔇 禁言中' : '● 正常'}</span></div>
+        <div class="row"><span>游戏在线</span><span style="color:${me.gameOnline ? 'var(--ok)' : 'var(--muted)'}">${me.gameOnline ? '● 在线' : '○ 离线'}</span></div>
         <div class="row"><span>资料可见性</span><span>${me.hidden ? '🔒 已隐藏' : '🌐 公开'}</span></div>
         <div class="row"><span>注册时间</span><span>${fmtDate(me.createdAt)}</span></div>
       </div>
@@ -1591,38 +1717,53 @@
           <span style="flex:1;min-width:0;text-align:left;color:#dbe6ff">${esc(r.user.nickname)}</span>
           <span style="font-weight:800">${r.kd}</span>
         </div>`).join('');
-      $('lbAll').addEventListener('click', openLeaderboard);
+      $('lbAll').onclick = () => openLeaderboard('kd');
     } catch (e) {}
   }
 
   async function openLeaderboard(sort) {
     sort = sort || 'kd';
+    window.__lbSort = sort;
     let d;
     try { d = await api('/api/leaderboard?limit=50&sort=' + sort); }
     catch (e) { toast(e.message, 'bad'); return; }
-    const rows = d.list.map(r => `
+    const rows = lbRowsHtml(d);
+
+    openModal(`
+      <h3>全服排行榜</h3>
+      <p class="modal-sub">隐藏资料与被封禁的玩家不参与排名 · 每 5 秒自动刷新</p>
+      <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+        <button class="mini ${sort === 'kd' ? 'green' : ''}" data-lb="kd">KD</button>
+        <button class="mini ${sort === 'kills' ? 'green' : ''}" data-lb="kills">击杀榜</button>
+        <button class="mini ${sort === 'deaths' ? 'green' : ''}" data-lb="deaths">被淘汰榜</button>
+        <button class="mini ${sort === 'playtime' ? 'green' : ''}" data-lb="playtime">时长榜</button>
+        <button class="mini ${sort === 'points' ? 'green' : ''}" data-lb="points">简分榜</button>
+      </div>
+      <div class="modal-body" id="lbBody" style="max-height:52vh;overflow-y:auto">${rows}</div>
+      <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
+    `);
+    document.querySelectorAll('[data-lb]').forEach(b => b.addEventListener('click', () => openLeaderboard(b.dataset.lb)));
+    if (lbTimer) clearInterval(lbTimer);
+    lbTimer = setInterval(async () => {
+      if (!document.getElementById('lbBody')) { clearInterval(lbTimer); lbTimer = null; return; }
+      try {
+        const nd = await api('/api/leaderboard?limit=50&sort=' + (window.__lbSort || 'kd'));
+        const el = document.getElementById('lbBody');
+        if (el) el.innerHTML = lbRowsHtml(nd);
+      } catch (e) {}
+    }, 5000);
+  }
+  let lbTimer = null;
+  function lbRowsHtml(d) {
+    return d.list.map(r => `
       <div class="row" style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)">
         <span style="flex:0 0 auto;width:28px;font-weight:800;color:${r.rank <= 3 ? 'var(--gold)' : 'var(--muted)'}">${r.rank}</span>
         <span style="flex:1;min-width:0;text-align:left">
           <span style="color:#eaf0fb">${esc(r.user.nickname)}</span>
-          <span style="display:block;font-size:11px;color:var(--muted)">击杀 ${r.kills} · 死亡 ${r.deaths} · ${fmtPlaytime(r.playtime)}</span>
+          <span style="display:block;font-size:11px;color:var(--muted)">击杀 ${r.kills} · 死亡 ${r.deaths} · ${fmtPlaytime(r.playtime)} · 简分 ${r.points ?? 0}</span>
         </span>
         <span style="font-weight:800">${r.kd}</span>
       </div>`).join('') || '<div class="empty">暂无数据</div>';
-
-    openModal(`
-      <h3>全服排行榜</h3>
-      <p class="modal-sub">隐藏资料与被封禁的玩家不参与排名</p>
-      <div style="display:flex;gap:8px;margin-bottom:12px">
-        <button class="mini ${sort === 'kd' ? 'green' : ''}" data-lb="kd">K/D</button>
-        <button class="mini ${sort === 'kills' ? 'green' : ''}" data-lb="kills">击杀榜</button>
-        <button class="mini ${sort === 'deaths' ? 'green' : ''}" data-lb="deaths">被淘汰榜</button>
-        <button class="mini ${sort === 'playtime' ? 'green' : ''}" data-lb="playtime">时长榜</button>
-      </div>
-      <div class="modal-body" style="max-height:52vh;overflow-y:auto">${rows}</div>
-      <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
-    `);
-    document.querySelectorAll('[data-lb]').forEach(b => b.addEventListener('click', () => openLeaderboard(b.dataset.lb)));
   }
 
   /* ---------- 公告 ---------- */
@@ -1751,7 +1892,7 @@
     if (z) { openImageFull(z.getAttribute('data-zoom')); return; }
     const p = e.target.closest('[data-pin]');
     if (p) {
-      try { await api('/api/announcements/' + p.dataset.pin + '/pin', { method: 'POST', body: {} }); renderNews(); }
+      try { await api('/api/announcements/' + p.dataset.pin + '/pin', { method: 'POST', body: {} }); invalidateCache('/api/announcements'); renderNews(); }
       catch (err) { toast(err.message, 'bad'); }
     }
   });
@@ -1759,7 +1900,7 @@
   async function renderNews() {
     $('pageHost').innerHTML = `<div class="page-title">公告</div><div class="empty">加载中…</div>`;
     try {
-      const data = await api('/api/announcements');
+      const data = await apiCached('/api/announcements?lite=1', 10000);
       if (state.page !== 'news') return;
       state.announcements = data.list;
       state.authorId = data.authorId || state.authorId || '';
@@ -1797,7 +1938,7 @@
           <div class="item-time">${fmtTime(a.time)}</div>
         </div>
         <div class="item-body">${esc(a.content)}</div>
-        ${(a.images && a.images.length) ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0">${a.images.map(src => `<img src="${src}" data-zoom="${src}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;cursor:zoom-in">`).join('')}</div>` : ''}
+        ${annImagesHtml(a)}
         <div class="item-foot">
           <span>发布者 · ${esc(a.authorName)}</span>
           ${a.authorIsAdmin ? '<span class="tag gold">管理员</span>' : ''}
@@ -1814,6 +1955,7 @@
     `).join('') : '<div class="empty">暂无公告</div>';
 
     $('pageHost').innerHTML = `<div class="page-title">公告</div>${composer}<div class="list">${items}</div>`;
+    hydrateAnnImages($('pageHost'));
 
     if (me.isAdmin) {
       $('newsSend').addEventListener('click', async () => {
@@ -1826,6 +1968,7 @@
           const pinned = $('newsPin').checked;
           const imgs = await _readNewsImages();
           await api('/api/announcements', { method: 'POST', body: { title, content, splash, requireAck, pinned, images: imgs } });
+          invalidateCache('/api/announcements');
           toast('公告已发布', 'ok');
           renderNews();
         } catch (err) { toast(err.message, 'bad'); }
@@ -1836,6 +1979,7 @@
       btn.addEventListener('click', async () => {
         try {
           await api('/api/announcements/' + btn.dataset.ack + '/ack', { method: 'POST' });
+          invalidateCache('/api/announcements');
           toast('已确认', 'ok');
           renderNews();
         } catch (err) { toast(err.message, 'bad'); }
@@ -1846,6 +1990,7 @@
       btn.addEventListener('click', async () => {
         try {
           await api('/api/announcements/' + btn.dataset.del, { method: 'DELETE' });
+          invalidateCache('/api/announcements');
           toast('公告已删除', 'ok');
           renderNews();
         } catch (err) { toast(err.message, 'bad'); }
@@ -1881,6 +2026,15 @@
     ${me.email === '3546710072@qq.com' ? '<button class="mini" id="pointsRequests">简分审批</button>' : ''}
   </div>
 </div>
+
+      <div class="glass panel">
+        <div class="panel-title">联机战绩</div>
+        <div class="row"><span>KD（每击杀 +0.1）</span><span style="font-weight:800">${me.kd}</span></div>
+        <div class="row"><span>击杀数</span><span>${(me.stats || {}).kills ?? 0}</span></div>
+        <div class="row"><span>被击杀数</span><span>${(me.stats || {}).deaths ?? 0}</span></div>
+        <div class="row"><span>游玩时长（仅联机）</span><span>${fmtPlaytime((me.stats || {}).playtime)}</span></div>
+        <div class="hint">训练场与单人模式不计入 KD、简分和游玩时长；仅在服务器/局域网联机时累计。</div>
+      </div>
 
       <div class="glass panel">
         <div class="profile-head">
@@ -2095,7 +2249,7 @@
           <div class="user-avatar">${avatarHtml(u.avatar)}</div>
           <div style="min-width:0">
             <div class="user-name">${u.isAdmin ? '<span class="gold-text">' + esc(u.nickname) + '</span>' : esc(u.nickname)}${tagsHtml(u.tags, u.isAdmin)}</div>
-            <div class="user-acc">ID ${String(u.id).slice(0, 8)}… · K/D ${u.kd}</div>
+            <div class="user-acc">ID ${String(u.id).slice(0, 8)}… · KD ${u.kd}</div>
           </div>
         </div>
         <button class="mini">查看</button>
@@ -2183,7 +2337,7 @@
           <div class="glass panel" style="padding:16px">
             <div class="row"><span>信誉分</span><span style="font-weight:800">${u.reputation ?? 10} / 10</span></div>
             <div class="row"><span>简分</span><span style="font-weight:800">${u.points ?? 0}</span></div>
-            <div class="row"><span>K / D</span><span style="font-weight:800">${u.kd}</span></div>
+            <div class="row"><span>KD（每击杀 +0.1）</span><span style="font-weight:800">${u.kd}</span></div>
             <div class="row"><span>击杀</span><span>${s.kills}</span></div>
             <div class="row"><span>被击杀</span><span>${s.deaths}</span></div>
             <div class="row"><span>游玩时长</span><span>${fmtPlaytime(s.playtime)}</span></div>
@@ -2344,7 +2498,7 @@
     stopChat();
     $('chatBody').innerHTML = '<div class="empty">加载中…</div>';
     let d;
-    try { d = await api('/api/friends'); }
+    try { d = await apiCached('/api/friends', 8000); }
     catch (e) { toast(e.message, 'bad'); return; }
     if (state.page !== 'chat') return;
 
@@ -2366,7 +2520,7 @@
         <div class="user-left">
           <div class="user-avatar">${avatarHtml(f.avatar)}</div>
           <div><div class="user-name">${esc(f.nickname)}</div>
-            <div class="user-acc">K/D ${f.kd}</div></div>
+            <div class="user-acc">KD ${f.kd}</div></div>
         </div>
         <div class="user-actions">
           <button class="mini" data-dm="${esc(f.id)}">私聊</button>
@@ -2395,11 +2549,11 @@
           </div>`).join('')}</div>` : ''}`;
 
     $('chatBody').querySelectorAll('[data-acc]').forEach(b => b.addEventListener('click', async () => {
-      try { await api('/api/friends/accept', { method: 'POST', body: { id: b.dataset.acc } }); toast('已添加好友', 'ok'); paintFriends(); }
+      try { await api('/api/friends/accept', { method: 'POST', body: { id: b.dataset.acc } }); invalidateCache('/api/friends'); toast('已添加好友', 'ok'); paintFriends(); }
       catch (e) { toast(e.message, 'bad'); }
     }));
     $('chatBody').querySelectorAll('[data-dec]').forEach(b => b.addEventListener('click', async () => {
-      try { await api('/api/friends/decline', { method: 'POST', body: { id: b.dataset.dec } }); paintFriends(); }
+      try { await api('/api/friends/decline', { method: 'POST', body: { id: b.dataset.dec } }); invalidateCache('/api/friends'); paintFriends(); }
       catch (e) { toast(e.message, 'bad'); }
     }));
     $('chatBody').querySelectorAll('[data-dm]').forEach(b => b.addEventListener('click', () => openDM(b.dataset.dm)));
@@ -2410,11 +2564,11 @@
     }));
     $('chatBody').querySelectorAll('[data-block]').forEach(b => b.addEventListener('click', async () => {
       if (!confirm('拉黑后对方无法再向你发消息、加好友')) return;
-      try { await api('/api/friends/block', { method: 'POST', body: { id: b.dataset.block } }); toast('已拉黑', 'ok'); paintFriends(); }
+      try { await api('/api/friends/block', { method: 'POST', body: { id: b.dataset.block } }); invalidateCache('/api/friends'); toast('已拉黑', 'ok'); paintFriends(); }
       catch (e) { toast(e.message, 'bad'); }
     }));
     $('chatBody').querySelectorAll('[data-unblock]').forEach(b => b.addEventListener('click', async () => {
-      try { await api('/api/friends/unblock', { method: 'POST', body: { id: b.dataset.unblock } }); toast('已解除拉黑', 'ok'); paintFriends(); }
+      try { await api('/api/friends/unblock', { method: 'POST', body: { id: b.dataset.unblock } }); invalidateCache('/api/friends'); toast('已解除拉黑', 'ok'); paintFriends(); }
       catch (e) { toast(e.message, 'bad'); }
     }));
   }
@@ -3036,7 +3190,7 @@
   async function openMailScreen() {
     const body = panelShell('邮件');
     let d;
-    try { d = await api('/api/mails'); } catch (e) { body.innerHTML = `<div class="empty">${e.message}</div>`; return; }
+    try { d = await apiCached('/api/mails', 10000); } catch (e) { body.innerHTML = `<div class="empty">${e.message}</div>`; return; }
     const isAuthor = state.me && (state.me.isAdmin || state.me.email === '3546710072@qq.com');
     let html = '';
     if (isAuthor) {
@@ -3062,7 +3216,7 @@
     }
     body.querySelectorAll('[data-mid]').forEach(el => el.addEventListener('click', async () => {
       if (el.dataset.mread === '1') return;
-      try { await api('/api/mails/' + el.dataset.mid + '/read', { method: 'POST', body: {} }); el.dataset.mread = '1'; el.style.borderColor = 'rgba(255,255,255,.08)'; pumpBadges(); } catch (e) {}
+      try { await api('/api/mails/' + el.dataset.mid + '/read', { method: 'POST', body: {} }); invalidateCache('/api/mails'); el.dataset.mread = '1'; el.style.borderColor = 'rgba(255,255,255,.08)'; pumpBadges(); } catch (e) {}
     }));
   }
 
@@ -3229,7 +3383,7 @@
             <div style="font-size:13px;line-height:1.65;color:#c8d4ec;margin-top:6px;word-break:break-word">${esc(u.bio)}</div>
           </div>` : ''}
           <div class="glass panel" style="padding:16px">
-            <div class="row"><span>K / D</span><span style="font-weight:800">${u.kd}</span></div>
+            <div class="row"><span>KD（每击杀 +0.1）</span><span style="font-weight:800">${u.kd}</span></div>
             <div class="row"><span>击杀数</span><span>${u.stats.kills}</span></div>
             <div class="row"><span>被击杀数</span><span>${u.stats.deaths}</span></div>
             <div class="row"><span>游玩时长</span><span>${fmtPlaytime(u.stats.playtime)}</span></div>
@@ -3421,9 +3575,25 @@
       state.me = data.user;
       await enterMain();
     } catch (err) {
+      // 账号已封禁但网页仍持有旧 token：先尝试把 URL 里的游戏登录码标记为 rejected，
+      // 这样游戏端轮询能立即显示“此账号已被封禁”。
+      if (err.banned) {
+        const params = new URLSearchParams(location.search);
+        const code = params.get('gamecode');
+        if (code) {
+          try {
+            await fetch('/api/game/login/approve', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + state.token },
+              body: JSON.stringify({ code })
+            });
+          } catch (e) {}
+        }
+      }
       // 修复：避免与 api() 内 401 处理重复登出
       if (state.token) logoutLocal();
-      if (err.message && !/过期|不存在/.test(err.message)) toast(err.message, 'bad');
+      if (err.banned) toast('此账号已被封禁', 'bad');
+      else if (err.message && !/过期|不存在/.test(err.message)) toast(err.message, 'bad');
     }
   }
 
