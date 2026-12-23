@@ -724,7 +724,7 @@
     const cls = u.isAdmin ? 'gold-text' : '';
     return `<span class="${cls}">${esc(u.nickname)}</span>`;
   }
-  /* 群聊「官方认证」标签（仅作者自己创建的群可开启） */
+  /* 群聊「官方认证」标签（仅作者账号可在作者后台开启，任意群聊均可） */
   function officialTag(g) {
     return g && g.official ? ' <span class="tag gold" style="vertical-align:middle">官方认证</span>' : '';
   }
@@ -3139,7 +3139,7 @@
     authorGroupsCache = d.list;
     openModal(`
       <h3>群聊管理</h3>
-      <p class="modal-sub">共 ${d.list.length} 个群 · 仅作者可见</p>
+      <p class="modal-sub">共 ${d.list.length} 个群 · 仅作者可见，可给任意群聊开启官方认证</p>
       <div class="row-input" style="margin-bottom:10px">
         <input id="agSearch" placeholder="搜索群名 / 群主" oninput="filterAuthorGroups()">
       </div>
@@ -3153,7 +3153,7 @@
               <button class="mini" data-ag-warn="${g.id}">警告群主</button>
               <button class="mini ${g.muteAll ? 'green' : 'red'}" data-ag-mute="${g.id}">${g.muteAll ? '解除禁言' : '全员禁言'}</button>
               <button class="mini red" data-ag-dissolve="${g.id}">强制解散</button>
-              ${g.authorOwned ? `<button class="mini ${g.official ? 'green' : ''}" data-ag-official="${g.id}">${g.official ? '取消官方认证' : '开启官方认证'}</button>` : ''}
+              <button class="mini ${g.official ? 'green' : ''}" data-ag-official="${g.id}">${g.official ? '取消官方认证' : '开启官方认证'}</button>
             </div>
           </div>`).join('')}
       </div>
