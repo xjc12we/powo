@@ -357,6 +357,8 @@
   .switch.on::after{left:25px}
 
   .user-item{padding:15px;display:flex;justify-content:space-between;gap:12px;align-items:center;border-radius:18px;flex-wrap:wrap}
+  /* 管理后台用户列表：用户多时去掉每张卡片的毛玻璃模糊，滚动更顺滑 */
+  .admin-item{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(255,255,255,.055)}
   .user-left{display:flex;align-items:center;gap:11px;min-width:0}
   .user-avatar{
     padding:0;overflow:hidden;
@@ -729,19 +731,36 @@
     return g && g.official ? ' <span class="tag gold" style="vertical-align:middle">官方认证</span>' : '';
   }
 
+  /* GET 请求带 If-None-Match 复用服务端 ETag：内容没变时服务端只回 304 空响应，
+   * 轮询/管理页列表不用每次重传整份 JSON（手机网络下更快、更省流量）。 */
+  const _etagCache = new Map();
   async function api(path, opts = {}) {
+    const method = opts.method || 'GET';
     const headers = { 'Content-Type': 'application/json' };
     if (state.token) headers.Authorization = 'Bearer ' + state.token;
+    if (method === 'GET') {
+      const hit = _etagCache.get(path);
+      if (hit) headers['If-None-Match'] = hit.etag;
+    }
 
     let res;
     try {
       res = await fetch(path, {
-        method: opts.method || 'GET',
+        method,
         headers,
         body: opts.body ? JSON.stringify(opts.body) : undefined
       });
     } catch (e) {
       throw new Error('无法连接服务器，请确认后端已启动');
+    }
+    if (res.status === 304) {
+      const hit = _etagCache.get(path);
+      if (hit) return hit.data;
+      // 极端情况（缓存刚好被清）：重新请求一次不带条件的
+      const h2 = { ...headers };
+      delete h2['If-None-Match'];
+      const r2 = await fetch(path, { method, headers: h2 });
+      return r2.json().catch(() => ({}));
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -755,6 +774,13 @@
       err.banReason = data.banReason || '';
       err.session = !!data.session;
       throw err;
+    }
+    if (method === 'GET') {
+      const etag = res.headers.get('ETag');
+      if (etag) {
+        _etagCache.set(path, { etag, data });
+        if (_etagCache.size > 300) _etagCache.clear();
+      }
     }
     return data;
   }
@@ -1467,6 +1493,7 @@
 
   /* ================= 主界面 ================= */
   function enterMain() {
+    _etagCache.clear();
     $('authView').classList.add('hidden');
     $('mainView').classList.remove('hidden');
     $('adminTab').classList.toggle('hidden', !state.me.isAdmin);
@@ -1568,12 +1595,25 @@
     paintNews();
     window.scrollTo(0, sy);
   }
+  /* 管理页列表只关心这些展示字段：避免在线状态/战绩心跳导致每 3 秒重绘整个用户列表 */
+  function adminDisplaySig(list) {
+    return JSON.stringify((list || []).map(u => [u.id, u.nickname, u.avatar, u.account, u.email, u.isAdmin, u.tags, u.banned, u.muted]));
+  }
+  async function refreshAdminNow() {
+    if (!state.me.isAdmin || state.page !== 'admin') return;
+    let data;
+    try { data = await api('/api/admin/users?lite=1'); } catch (e) { return; }
+    if (state.page !== 'admin') return;
+    state.adminUsers = data.list;
+    state.adminSig = adminDisplaySig(data.list);
+    paintAdmin();
+  }
   async function softRefreshAdmin() {
     if (!state.me.isAdmin) return;
     let data;
-    try { data = await api('/api/admin/users'); } catch (e) { return; }
+    try { data = await api('/api/admin/users?lite=1'); } catch (e) { return; }
     if (state.page !== 'admin') return;
-    const sig = JSON.stringify(data.list);
+    const sig = adminDisplaySig(data.list);
     if (sig === state.adminSig) return;
     state.adminSig = sig;
     state.adminUsers = data.list;
@@ -1971,7 +2011,7 @@
     const wd = e.target.closest('[data-wdel]');
     if (wd) {
       const [uid, wid] = wd.dataset.wdel.split(':');
-      try { await api('/api/admin/users/' + uid + '/warnings/' + wid, { method: 'DELETE' }); toast('警告记录已删除', 'ok'); closeModal(); renderAdmin(); }
+      try { await api('/api/admin/users/' + uid + '/warnings/' + wid, { method: 'DELETE' }); toast('警告记录已删除', 'ok'); closeModal(); await refreshAdminNow(); }
       catch (err) { toast(err.message, 'bad'); }
       return;
     }
@@ -3004,10 +3044,14 @@
         </div>`);
     };
 
+    let joinNoticeKey = '';
     const load = async () => {
       try {
         const d = await api('/api/groups/' + id + '/messages?after=' + after);
-        if (after === 0 && d.joinNotice) {
+        // 修复：群里还没有消息时 after 始终为 0，原来每轮询一次就重复插入一条「XX 加入了群聊」
+        const nk = (d.joinNotice || '') + '|' + (d.joinNoticeTime || '');
+        if (after === 0 && d.joinNotice && joinNoticeKey !== nk) {
+          joinNoticeKey = nk;
           listEl.insertAdjacentHTML('beforeend', `<div class="hint" style="text-align:center;margin:6px 0">${esc(d.joinNotice)}</div>`);
         }
         d.list.forEach(m => { after = Math.max(after, m.time); renderMsg(m); });
@@ -3346,6 +3390,7 @@
   /* ---------- 管理员后台 ---------- */
   async function renderAdmin() {
     if (!state.me.isAdmin) return;
+    state.adminLimit = 60;
     $('pageHost').innerHTML = `
       <div class="page-title">用户管理</div>
       <div class="glass panel" style="padding:12px">
@@ -3358,15 +3403,16 @@
       <div class="list" id="adminList"><div class="empty">加载中…</div></div>`;
     const run = () => {
       state.adminQuery = $('adminSearch').value.trim();
+      state.adminLimit = 60;
       paintAdmin();
     };
     $('adminSearchBtn').addEventListener('click', run);
     $('adminSearch').addEventListener('input', run);
     try {
-      const data = await api('/api/admin/users');
+      const data = await api('/api/admin/users?lite=1');
       if (state.page !== 'admin') return;
       state.adminUsers = data.list;
-      state.adminSig = JSON.stringify(data.list);
+      state.adminSig = adminDisplaySig(data.list);
     } catch (err) {
       toast(err.message, 'bad');
       state.adminUsers = [];
@@ -3645,8 +3691,10 @@
         || String(u.email || '').toLowerCase().includes(q)
         || String(u.id || '').includes(q);
     });
-    const items = users.map(u => `
-      <div class="glass user-item">
+    const limit = Math.max(40, Number(state.adminLimit) || 60);
+    const shown = users.slice(0, limit);
+    const items = shown.map(u => `
+      <div class="glass user-item admin-item">
         <div class="user-left">
           <div class="user-avatar">${avatarHtml(u.avatar)}</div>
           <div style="min-width:0">
@@ -3676,13 +3724,17 @@
 
     const box = $('adminList');
     if (!box) return;
-    box.innerHTML = items || `<div class="empty">${q ? '没有匹配的用户' : '暂无用户'}</div>`;
+    const moreHtml = users.length > shown.length
+      ? `<button class="btn sm" id="adminMore" style="margin:10px auto 0">显示更多（还有 ${users.length - shown.length} 人）</button>` : '';
+    box.innerHTML = (items || `<div class="empty">${q ? '没有匹配的用户' : '暂无用户'}</div>`) + moreHtml;
     const cnt = document.querySelector('#pageHost .page-title span');
     if (cnt) cnt.textContent = `共 ${users.length} 人`;
 
     box.querySelectorAll('[data-act]').forEach(btn => {
       btn.addEventListener('click', () => handleAdminAction(btn.dataset.act, btn.dataset.id));
     });
+    const more = $('adminMore');
+    if (more) more.addEventListener('click', () => { state.adminLimit = limit + 60; paintAdmin(); });
   }
 
   async function handleAdminAction(act, id) {
@@ -3690,63 +3742,66 @@
     if (!u) return;
 
     if (act === 'view') {
+      let v;
+      try { const d = await api('/api/users/' + id); v = d.user; }
+      catch (e) { toast(e.message, 'bad'); return; }
       openModal(`
         <h3>玩家资料</h3>
         <p class="modal-sub">管理员视角 · 可查看隐藏信息</p>
         <div class="modal-body">
           <div class="glass panel" style="padding:16px">
             <div class="profile-head">
-              <div class="avatar-lg" style="cursor:default">${avatarHtml(u.avatar)}</div>
+              <div class="avatar-lg" style="cursor:default">${avatarHtml(v.avatar)}</div>
               <div>
                 <div class="profile-name">
-                  ${u.isAdmin ? '<span class="gold-text">' + esc(u.nickname) + '</span>' : esc(u.nickname)}
+                  ${v.isAdmin ? '<span class="gold-text">' + esc(v.nickname) + '</span>' : esc(v.nickname)}
                 </div>
-                <div class="tags">${tagsHtml(u.tags, u.isAdmin)}</div>
+                <div class="tags">${tagsHtml(v.tags, v.isAdmin)}</div>
               </div>
             </div>
           </div>
           <div class="glass panel" style="padding:16px">
-            <div class="row"><span>账号 ID</span><span class="mono">${groupId(u.id)}</span></div>
-            <div class="row"><span>账号</span><span>${esc(u.account)}</span></div>
-            <div class="row"><span>邮箱</span><span>${esc(u.email)}</span></div>
-            <div class="row"><span>资料可见性</span><span>${u.hidden ? '🔒 已隐藏' : '🌐 公开'}</span></div>
-            <div class="row"><span>账号状态</span><span style="color:${u.banned ? 'var(--danger)' : 'var(--ok)'}">
-              ${u.banned ? '已封禁' : '正常'}</span></div>
-            ${u.banned && u.banReason ? `<div class="row"><span>封禁原因</span><span>${esc(u.banReason)}</span></div>` : ''}
+            <div class="row"><span>账号 ID</span><span class="mono">${groupId(v.id)}</span></div>
+            <div class="row"><span>账号</span><span>${esc(v.account)}</span></div>
+            <div class="row"><span>邮箱</span><span>${esc(v.email)}</span></div>
+            <div class="row"><span>资料可见性</span><span>${v.hidden ? '🔒 已隐藏' : '🌐 公开'}</span></div>
+            <div class="row"><span>账号状态</span><span style="color:${v.banned ? 'var(--danger)' : 'var(--ok)'}">
+              ${v.banned ? '已封禁' : '正常'}</span></div>
+            ${v.banned && v.banReason ? `<div class="row"><span>封禁原因</span><span>${esc(v.banReason)}</span></div>` : ''}
           </div>
-          ${u.bio ? `<div class="glass panel" style="padding:16px">
+          ${v.bio ? `<div class="glass panel" style="padding:16px">
             <div class="panel-title">简介</div>
-            <div style="font-size:13px;line-height:1.65;color:#c8d4ec;margin-top:6px;word-break:break-word">${esc(u.bio)}</div>
+            <div style="font-size:13px;line-height:1.65;color:#c8d4ec;margin-top:6px;word-break:break-word">${esc(v.bio)}</div>
           </div>` : ''}
           <div class="glass panel" style="padding:16px">
-            <div class="row"><span>KD（每击杀 +0.1）</span><span style="font-weight:800">${u.kd}</span></div>
-            <div class="row"><span>击杀数</span><span>${u.stats.kills}</span></div>
-            <div class="row"><span>被击杀数</span><span>${u.stats.deaths}</span></div>
-            <div class="row"><span>游玩时长</span><span>${fmtPlaytime(u.stats.playtime)}</span></div>
-            <div class="row"><span>注册时间</span><span>${fmtDate(u.createdAt)}</span></div>
+            <div class="row"><span>KD（每击杀 +0.1）</span><span style="font-weight:800">${v.kd}</span></div>
+            <div class="row"><span>击杀数</span><span>${v.stats.kills}</span></div>
+            <div class="row"><span>被击杀数</span><span>${v.stats.deaths}</span></div>
+            <div class="row"><span>游玩时长</span><span>${fmtPlaytime(v.stats.playtime)}</span></div>
+            <div class="row"><span>注册时间</span><span>${fmtDate(v.createdAt)}</span></div>
           </div>
           <div class="glass panel" style="padding:16px">
-            <div class="row"><span>信誉分</span><span style="font-weight:800">${u.reputation ?? 10} / 10</span></div>
+            <div class="row"><span>信誉分</span><span style="font-weight:800">${v.reputation ?? 10} / 10</span></div>
             <div style="display:flex;gap:8px;margin-top:8px">
-              <button class="mini" data-repup="${u.id}">+1 信誉分</button>
-              <button class="mini red" data-repdown="${u.id}">-1 信誉分</button>
-              <button class="mini" data-repset="${u.id}">自定义</button>
+              <button class="mini" data-repup="${v.id}">+1 信誉分</button>
+              <button class="mini red" data-repdown="${v.id}">-1 信誉分</button>
+              <button class="mini" data-repset="${v.id}">自定义</button>
             </div>
-            <div class="row" style="margin-top:10px"><span>简分</span><span style="font-weight:800">${u.points ?? 0}</span></div>
+            <div class="row" style="margin-top:10px"><span>简分</span><span style="font-weight:800">${v.points ?? 0}</span></div>
             <div style="display:flex;gap:8px;margin-top:8px">
-              <button class="mini" data-pts="1:${u.id}">+1 简分</button>
-              <button class="mini red" data-pts="-1:${u.id}">-1 简分</button>
-              <button class="mini" data-pts="custom:${u.id}">自定义简分</button>
+              <button class="mini" data-pts="1:${v.id}">+1 简分</button>
+              <button class="mini red" data-pts="-1:${v.id}">-1 简分</button>
+              <button class="mini" data-pts="custom:${v.id}">自定义简分</button>
             </div>
           </div>
-          ${u.warnings.length ? `
+          ${v.warnings.length ? `
             <div class="glass panel" style="padding:16px">
-              <div class="panel-title">警告记录（${u.warnings.length}）</div>
-              ${u.warnings.slice(0, 5).map(w => `
+              <div class="panel-title">警告记录（${v.warnings.length}）</div>
+              ${v.warnings.slice(0, 5).map(w => `
                 <div class="warn-box" style="font-size:12.5px">
                   ${esc(w.text)}
                   <div style="margin-top:6px;font-size:11px;opacity:.7">${fmtTime(w.time)} · 来自 ${esc(w.from)}</div>
-                  <button class="mini red" data-wdel="${u.id}:${w.id}" style="margin-top:6px">删除记录</button>
+                  <button class="mini red" data-wdel="${v.id}:${w.id}" style="margin-top:6px">删除记录</button>
                 </div>
               `).join('')}
             </div>
@@ -3780,7 +3835,7 @@
           await api('/api/admin/users/' + id + '/ban', { method: 'POST', body: { reason } });
           closeModal();
           toast('已封禁 ' + u.nickname, 'ok');
-          renderAdmin();
+          await refreshAdminNow();
         } catch (err) { toast(err.message, 'bad'); }
       });
       return;
@@ -3790,7 +3845,7 @@
       try {
         await api('/api/author/users/' + id + '/role', { method: 'POST', body: { isAdmin: act === 'promote' } });
         toast(act === 'promote' ? '已提拔为管理员' : '已取消管理员', 'ok');
-        renderAdmin();
+        await refreshAdminNow();
       } catch (err) { toast(err.message, 'bad'); }
       return;
     }
@@ -3799,7 +3854,7 @@
       try {
         await api('/api/admin/users/' + id + '/mute', { method: 'POST', body: { muted: act === 'mute' } });
         toast(act === 'mute' ? '已禁言' : '已解除禁言', 'ok');
-        renderAdmin();
+        await refreshAdminNow();
       } catch (err) { toast(err.message, 'bad'); }
       return;
     }
@@ -3809,7 +3864,7 @@
       try {
         await api('/api/author/users/' + id, { method: 'DELETE' });
         toast('账号已删除', 'ok');
-        renderAdmin();
+        await refreshAdminNow();
       } catch (err) { toast(err.message, 'bad'); }
       return;
     }
@@ -3818,7 +3873,7 @@
       try {
         await api('/api/admin/users/' + id + '/unban', { method: 'POST' });
         toast('已解封 ' + u.nickname, 'ok');
-        renderAdmin();
+        await refreshAdminNow();
       } catch (err) { toast(err.message, 'bad'); }
       return;
     }
@@ -3852,7 +3907,7 @@
           toast('警告已发送给 ' + u.nickname, 'ok');
           await refreshMe();
           if (state.page === 'profile') renderProfile();
-          renderAdmin(); // 修复：刷新列表，再次查看时能看到新警告
+          await refreshAdminNow(); // 修复：刷新列表，再次查看时能看到新警告
         } catch (err) { toast(err.message, 'bad'); }
       });
     }
@@ -3896,6 +3951,7 @@
     state.me = null;
     state.page = 'home';
     invalidateCache('');
+    _etagCache.clear();
     annImgCache.clear();
     localStorage.removeItem('nova_token');
     $('mainView').classList.add('hidden');
