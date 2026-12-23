@@ -2557,14 +2557,21 @@
         </div>
         <div class="hint">世界频道，所有人可见；被禁言时无法发送</div>
       </div>`;
+    let loading = false, pending = false;
+    const seenMsg = new Set();
     const load = async () => {
+      if (loading) { pending = true; return; }
+      loading = true;
       try {
         const d = await api('/api/chat/global?after=' + chatAfter);
         if (!d.list.length) return;
         const box = $('msgList');
-        if (chatAfter === 0) box.innerHTML = '';
+        if (!box) return;
+        if (chatAfter === 0) { box.innerHTML = ''; seenMsg.clear(); }
         d.list.forEach(m => {
           chatAfter = Math.max(chatAfter, m.time);
+          if (seenMsg.has(m.id)) return; // 修复：并发轮询与发送后刷新拿到同一批消息时避免重复显示
+          seenMsg.add(m.id);
           const mine = m.from === state.me.id;
           const canRecall = mine && (Date.now() - m.time) < 60000;
           box.insertAdjacentHTML('beforeend', `
@@ -2585,6 +2592,10 @@
         });
         box.scrollTop = box.scrollHeight;
       } catch (e) { /* 忽略轮询错误 */ }
+      finally {
+        loading = false;
+        if (pending) { pending = false; load(); }
+      }
     };
     const send = async () => {
       const input = $('chatInput');
@@ -2794,11 +2805,17 @@
     const close = () => { if (dmTimer) { clearInterval(dmTimer); dmTimer = null; } box.remove(); };
     box.querySelector('#dmBack').addEventListener('click', close);
 
+    let loading = false, pending = false;
+    const seenMsg = new Set();
     const load = async () => {
+      if (loading) { pending = true; return; }
+      loading = true;
       try {
         const d = await api('/api/chat/dm/' + id + '?after=' + after);
         d.list.forEach(m => {
           after = Math.max(after, m.time);
+          if (seenMsg.has(m.id)) return; // 修复：并发请求同一批消息时只显示一条
+          seenMsg.add(m.id);
           const mine = m.from === state.me.id;
           const canRecall = mine && (Date.now() - m.time) < 60000;
           listEl.insertAdjacentHTML('beforeend', `
@@ -2816,6 +2833,10 @@
         });
         if (d.list.length) listEl.scrollTop = listEl.scrollHeight;
       } catch (e) {}
+      finally {
+        loading = false;
+        if (pending) { pending = false; load(); }
+      }
     };
     const send = async () => {
       const text = input.value.trim();
@@ -2832,7 +2853,7 @@
       if (av) { openUserCard(av.dataset.uid); return; }
       const rc = ev.target.closest('[data-recall]');
       if (!rc) return;
-      try { await api('/api/chat/messages/' + rc.dataset.recall, { method: 'DELETE' }); after = 0; listEl.innerHTML = ''; await load(); }
+      try { await api('/api/chat/messages/' + rc.dataset.recall, { method: 'DELETE' }); after = 0; listEl.innerHTML = ''; seenMsg.clear(); await load(); }
       catch (e) { toast(e.message, 'bad'); }
     });
     load();
@@ -3045,7 +3066,11 @@
     };
 
     let joinNoticeKey = '';
+    let loading = false, pending = false;
+    const seenMsg = new Set();
     const load = async () => {
+      if (loading) { pending = true; return; }
+      loading = true;
       try {
         const d = await api('/api/groups/' + id + '/messages?after=' + after);
         // 修复：群里还没有消息时 after 始终为 0，原来每轮询一次就重复插入一条「XX 加入了群聊」
@@ -3054,9 +3079,18 @@
           joinNoticeKey = nk;
           listEl.insertAdjacentHTML('beforeend', `<div class="hint" style="text-align:center;margin:6px 0">${esc(d.joinNotice)}</div>`);
         }
-        d.list.forEach(m => { after = Math.max(after, m.time); renderMsg(m); });
+        d.list.forEach(m => {
+          after = Math.max(after, m.time);
+          if (seenMsg.has(m.id)) return; // 修复：并发请求同一批消息时只显示一条
+          seenMsg.add(m.id);
+          renderMsg(m);
+        });
         if (d.list.length) listEl.scrollTop = listEl.scrollHeight;
       } catch (e) {}
+      finally {
+        loading = false;
+        if (pending) { pending = false; load(); }
+      }
     };
     const send = async () => {
       const text = input.value.trim();
@@ -3074,14 +3108,14 @@
       if (av) { openUserCard(av.dataset.uid); return; }
       const rc = ev.target.closest('[data-grecall]');
       if (rc) {
-        try { await api('/api/chat/messages/' + rc.dataset.grecall, { method: 'DELETE' }); after = 0; listEl.innerHTML = ''; await load(); }
+        try { await api('/api/chat/messages/' + rc.dataset.grecall, { method: 'DELETE' }); after = 0; listEl.innerHTML = ''; seenMsg.clear(); await load(); }
         catch (e) { toast(e.message, 'bad'); }
         return;
       }
       const dl = ev.target.closest('[data-gdel]');
       if (dl) {
         if (!confirm('确定删除这条群消息？')) return;
-        try { await api('/api/groups/' + id + '/messages/' + dl.dataset.gdel, { method: 'DELETE' }); after = 0; listEl.innerHTML = ''; await load(); }
+        try { await api('/api/groups/' + id + '/messages/' + dl.dataset.gdel, { method: 'DELETE' }); after = 0; listEl.innerHTML = ''; seenMsg.clear(); await load(); }
         catch (e) { toast(e.message, 'bad'); }
       }
     });
@@ -3716,8 +3750,8 @@
               ${u.banned ? '解封' : '封禁'}
             </button>
             <button class="mini" data-act="warn" data-id="${u.id}">警告</button>
-            ${(u.banned && state.me.email === '3546710072@qq.com') ? `<button class="mini red" data-act="delete" data-id="${u.id}">删除账号</button>` : ''}
           `}
+          ${(state.me.email === '3546710072@qq.com' && u.id !== state.me.id) ? `<button class="mini red" data-act="delete" data-id="${u.id}">强制删除</button>` : ''}
         </div>
       </div>
     `).join('');
@@ -3860,10 +3894,10 @@
     }
 
     if (act === 'delete') {
-      if (!confirm('删除该账号？其消息、好友关系、群聊一并清除，不可恢复')) return;
+      if (!confirm('确定强制删除「' + u.nickname + '」的账号？其消息、好友关系、群聊等将一并清除，不可恢复')) return;
       try {
         await api('/api/author/users/' + id, { method: 'DELETE' });
-        toast('账号已删除', 'ok');
+        toast('账号已强制删除', 'ok');
         await refreshAdminNow();
       } catch (err) { toast(err.message, 'bad'); }
       return;
