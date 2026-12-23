@@ -2218,13 +2218,15 @@ app.post('/api/points/earn', auth, (req, res) => {
 });
 
 app.get('/api/points/leaderboard', auth, (req, res) => {
-  const list = db.users.map(u => applyLowRepDisplay(u)).map(u => ({
+  // 与主页全服排行榜的「简分榜」保持同一口径：隐藏资料与被封禁的玩家不参与排名
+  const rows = db.users.filter(u => !u.banned && !u.hidden).map(u => applyLowRepDisplay(u)).map(u => ({
     id: u.id, nickname: u.nickname, avatar: u.avatar || '🎮', isAdmin: !!u.isAdmin,
     points: typeof u.points === 'number' ? u.points : 0
-  })).sort((a, b) => b.points - a.points).slice(0, 50);
+  })).sort((a, b) => b.points - a.points);
+  const list = rows.slice(0, 50);
   const mine = db.users.find(u => u.id === req.user.id);
   ensurePoints(mine);
-  res.json({ list, points: mine.points, rank: list.findIndex(x => x.id === req.user.id) + 1 });
+  res.json({ list, points: mine.points, rank: rows.findIndex(x => x.id === req.user.id) + 1 });
 });
 
 app.post('/api/admin/users/:id/points', auth, adminOnly, (req, res) => {
