@@ -1812,17 +1812,16 @@ app.delete('/api/author/servers/:id', auth, (req, res) => {
   res.json({ ok: true });
 });
 
-/* 作者：删除账号（需先封禁） */
+/* 作者：强制删除账号（无需先封禁；作者账号本身不可被删除） */
 app.delete('/api/author/users/:id', auth, (req, res) => {
   if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
     return res.status(403).json({ error: '只有作者可以删除账号' });
   }
   const target = db.users.find(u => u.id === req.params.id);
   if (!target) return res.status(404).json({ error: '用户不存在' });
-  if (String(target.email || '').toLowerCase() === ADMIN_EMAIL) {
+  if (String(target.email || '').toLowerCase() === ADMIN_EMAIL || target.id === req.user.id) {
     return res.status(400).json({ error: '不能删除作者账号' });
   }
-  if (!target.banned) return res.status(400).json({ error: '请先封禁该账号再删除' });
 
   const id = target.id;
   db.users = db.users.filter(u => u.id !== id);
@@ -1832,13 +1831,20 @@ app.delete('/api/author/users/:id', auth, (req, res) => {
     g.admins = (g.admins || []).filter(x => x !== id);
     g.joinRequests = (g.joinRequests || []).filter(r => r.userId !== id);
   });
+  // 该用户创建的群一并解散（连群消息一起清掉）
+  const ownedGroups = db.groups.filter(g => g.ownerId === id).map(g => g.id);
   db.groups = db.groups.filter(g => g.ownerId !== id);
-  db.messages = db.messages.filter(m => m.from !== id);
+  db.messages = db.messages.filter(m => m.from !== id && !(m.gid && ownedGroups.includes(m.gid)));
   db.users.forEach(u => {
     u.friends = (u.friends || []).filter(x => x !== id);
     u.blocked = (u.blocked || []).filter(x => x !== id);
     u.friendRequests = (u.friendRequests || []).filter(r => r.from !== id);
   });
+  if (db.gameSessions && typeof db.gameSessions === 'object') delete db.gameSessions[id];
+  if (Array.isArray(db.gameLogins)) db.gameLogins = db.gameLogins.filter(g => g.userId !== id);
+  if (Array.isArray(db.pointRequests)) db.pointRequests = db.pointRequests.filter(r => r.from !== id && r.targetId !== id);
+  if (Array.isArray(db.reports)) db.reports = db.reports.filter(r => r.from !== id && r.targetId !== id);
+  if (Array.isArray(db.reportTickets)) db.reportTickets = db.reportTickets.filter(t => t.targetId !== id);
   saveDB();
   res.json({ ok: true });
 });
