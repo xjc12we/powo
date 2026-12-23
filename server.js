@@ -1111,7 +1111,7 @@ function pushMessage(m) {
 
 app.get('/api/chat/global', auth, (req, res) => {
   const after = Number(req.query.after) || 0;
-  const list = db.messages.filter(m => !m.to && m.time > after).slice(-100);
+  const list = db.messages.filter(m => !m.to && !m.gid && m.time > after).slice(-100);
   res.json({ list });
 });
 
@@ -1136,7 +1136,7 @@ app.post('/api/chat/global', auth, (req, res) => {
 app.delete('/api/chat/global/:id', auth, adminOnly, (req, res) => {
   const id = req.params.id;
   const before = db.messages.length;
-  db.messages = db.messages.filter(m => !(m.id === id && !m.to));
+  db.messages = db.messages.filter(m => !(m.id === id && !m.to && !m.gid));
   if (db.messages.length === before) return res.status(404).json({ error: '消息不存在' });
   saveDB();
   res.json({ ok: true });
@@ -1231,15 +1231,61 @@ app.post('/api/author/settings', auth, (req, res) => {
 const isAuthor = user => String(user.email || '').toLowerCase() === ADMIN_EMAIL;
 const groupAdmin = (g, u) => g.ownerId === u.id || (g.admins || []).includes(u.id);
 
+/* 8 位群号：创建时生成，唯一且不再变化 */
+function genGroupCode(except) {
+  for (let i = 0; i < 500; i++) {
+    const code = String(crypto.randomInt(10000000, 100000000));
+    if (!db.groups.some(g => g && g !== except && g.code === code)) return code;
+  }
+  return String(Date.now()).slice(-8).padStart(8, '0');
+}
+/* 老数据迁移：补齐群号、搜索开关、加群申请字段 */
+function ensureGroupMeta() {
+  let changed = false;
+  const seen = new Set();
+  (db.groups || []).forEach(g => {
+    if (!g || typeof g !== 'object') return;
+    if (!Array.isArray(g.members)) { g.members = []; changed = true; }
+    if (!Array.isArray(g.admins)) { g.admins = []; changed = true; }
+    if (!Array.isArray(g.warns)) { g.warns = []; changed = true; }
+    if (!Array.isArray(g.joinRequests)) { g.joinRequests = []; changed = true; }
+    if (typeof g.searchable !== 'boolean') { g.searchable = true; changed = true; }
+    if (typeof g.joinApproval !== 'boolean') { g.joinApproval = false; changed = true; }
+    if (!/^\d{8}$/.test(String(g.code || '')) || seen.has(g.code)) {
+      g.code = genGroupCode(g);
+      changed = true;
+    }
+    seen.add(g.code);
+  });
+  if (changed) saveDB();
+}
+function groupSummary(g, me) {
+  return {
+    id: g.id, code: g.code, name: g.name, avatar: g.avatar || '',
+    ownerName: (db.users.find(u => u.id === g.ownerId) || {}).nickname || '未知',
+    members: (g.members || []).length, muteAll: !!g.muteAll, createdAt: g.createdAt,
+    joined: (g.members || []).includes(me.id),
+    searchable: g.searchable !== false,
+    joinApproval: !!g.joinApproval,
+    requested: (g.joinRequests || []).some(r => r.userId === me.id),
+    requestsCount: ((g.members || []).includes(me.id) && groupAdmin(g, me)) ? (g.joinRequests || []).length : 0
+  };
+}
+
 app.post('/api/groups', auth, (req, res) => {
   if (repOf(req.user) <= 3) return res.status(403).json({ error: '信誉分过低，无法创建或加入群聊', reputation: repOf(req.user) });
   const name = String((req.body || {}).name || '').trim();
   if (!name) return res.status(400).json({ error: '群名称不能为空' });
   if (name.length > 20) return res.status(400).json({ error: '群名称最多 20 字' });
+  const b = req.body || {};
   const g = {
     id: crypto.randomBytes(6).toString('hex'),
+    code: genGroupCode(),
     name, ownerId: req.user.id, admins: [], members: [req.user.id],
-    announcement: '', muteAll: false, createdAt: Date.now(), warns: []
+    announcement: '', muteAll: false, createdAt: Date.now(), warns: [],
+    searchable: b.searchable === undefined ? true : !!b.searchable,
+    joinApproval: b.joinApproval === undefined ? false : !!b.joinApproval,
+    joinRequests: []
   };
   db.groups.push(g);
   saveDB();
@@ -1247,11 +1293,31 @@ app.post('/api/groups', auth, (req, res) => {
 });
 
 app.get('/api/groups', auth, (req, res) => {
-  const list = db.groups.map(g => ({
-    id: g.id, name: g.name, avatar: g.avatar || '', ownerName: (db.users.find(u => u.id === g.ownerId) || {}).nickname || '未知',
-    members: (g.members || []).length, muteAll: !!g.muteAll, createdAt: g.createdAt,
-    joined: (g.members || []).includes(req.user.id)
-  }));
+  // 群聊页只显示「我的群聊」；发现群聊走 /api/groups/search（受“允许被搜索”开关约束）
+  const list = db.groups
+    .filter(g => (g.members || []).includes(req.user.id))
+    .map(g => groupSummary(g, req.user));
+  res.json({ list });
+});
+
+/* 搜索群聊：8 位群号或群名称；关闭搜索的群只对群成员可见 */
+app.get('/api/groups/search', auth, (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) return res.json({ list: [] });
+  if (q.length > 30) return res.status(400).json({ error: '搜索内容过长' });
+  const ql = q.toLowerCase();
+  const digits = /^\d+$/.test(q);
+  const list = db.groups.filter(g => {
+    const joined = (g.members || []).includes(req.user.id);
+    if (g.searchable === false && !joined) return false;
+    if (digits && String(g.code || '').includes(q)) return true;
+    return String(g.name || '').toLowerCase().includes(ql);
+  }).sort((a, b) => {
+    // 群号完全匹配优先，其次已加入
+    const ax = a.code === q ? 0 : 1, bx = b.code === q ? 0 : 1;
+    if (ax !== bx) return ax - bx;
+    return ((b.members || []).length) - ((a.members || []).length);
+  }).slice(0, 30).map(g => groupSummary(g, req.user));
   res.json({ list });
 });
 
@@ -1261,11 +1327,64 @@ app.post('/api/groups/:id/join', auth, (req, res) => {
   if (!g) return res.status(404).json({ error: '群聊不存在' });
   g.members = Array.isArray(g.members) ? g.members : [];
   if (g.members.includes(req.user.id)) return res.status(400).json({ error: '你已在群里' });
+  if (g.searchable === false) return res.status(403).json({ error: '该群聊已关闭搜索，无法加入' });
+  if (g.joinApproval) {
+    g.joinRequests = Array.isArray(g.joinRequests) ? g.joinRequests : [];
+    if (!g.joinRequests.some(r => r.userId === req.user.id)) {
+      g.joinRequests.push({ userId: req.user.id, time: Date.now() });
+      saveDB();
+    }
+    return res.json({ ok: true, pending: true, message: '已发送加群申请，等待群主或管理员审核' });
+  }
   g.members.push(req.user.id);
   g.joinNotice = `${req.user.nickname} 加入了群聊`;
   g.joinNoticeTime = Date.now();
   saveDB();
-  res.json({ ok: true, notice: g.joinNotice });
+  res.json({ ok: true, joined: true, notice: g.joinNotice });
+});
+
+/* 群主/管理员处理加群申请 */
+app.post('/api/groups/:id/join-requests/:uid/approve', auth, (req, res) => {
+  const g = db.groups.find(x => x.id === req.params.id);
+  if (!g) return res.status(404).json({ error: '群聊不存在' });
+  if (!groupAdmin(g, req.user)) return res.status(403).json({ error: '只有群主或管理员可以审核加群申请' });
+  g.joinRequests = Array.isArray(g.joinRequests) ? g.joinRequests : [];
+  const idx = g.joinRequests.findIndex(r => r.userId === req.params.uid);
+  if (idx < 0) return res.status(404).json({ error: '申请不存在或已处理' });
+  const target = db.users.find(u => u.id === req.params.uid);
+  g.joinRequests.splice(idx, 1);
+  if (!target) { saveDB(); return res.status(404).json({ error: '用户不存在' }); }
+  g.members = Array.isArray(g.members) ? g.members : [];
+  if (!g.members.includes(target.id)) {
+    g.members.push(target.id);
+    g.joinNotice = `${target.nickname} 加入了群聊`;
+    g.joinNoticeTime = Date.now();
+  }
+  saveDB();
+  res.json({ ok: true });
+});
+
+app.post('/api/groups/:id/join-requests/:uid/deny', auth, (req, res) => {
+  const g = db.groups.find(x => x.id === req.params.id);
+  if (!g) return res.status(404).json({ error: '群聊不存在' });
+  if (!groupAdmin(g, req.user)) return res.status(403).json({ error: '只有群主或管理员可以审核加群申请' });
+  const before = (g.joinRequests || []).length;
+  g.joinRequests = (g.joinRequests || []).filter(r => r.userId !== req.params.uid);
+  if (g.joinRequests.length === before) return res.status(404).json({ error: '申请不存在或已处理' });
+  saveDB();
+  res.json({ ok: true });
+});
+
+/* 群主/管理员修改群设置：是否允许被搜索、加入是否需申请 */
+app.post('/api/groups/:id/settings', auth, (req, res) => {
+  const g = db.groups.find(x => x.id === req.params.id);
+  if (!g) return res.status(404).json({ error: '群聊不存在' });
+  if (!groupAdmin(g, req.user)) return res.status(403).json({ error: '只有群主或管理员可以修改群设置' });
+  const b = req.body || {};
+  if (typeof b.searchable === 'boolean') g.searchable = b.searchable;
+  if (typeof b.joinApproval === 'boolean') g.joinApproval = b.joinApproval;
+  saveDB();
+  res.json({ ok: true, searchable: g.searchable !== false, joinApproval: !!g.joinApproval });
 });
 
 app.post('/api/groups/:id/invite', auth, (req, res) => {
@@ -1291,6 +1410,19 @@ app.post('/api/groups/:id/leave', auth, (req, res) => {
   if (!g) return res.status(404).json({ error: '群聊不存在' });
   if (g.ownerId === req.user.id) return res.status(400).json({ error: '群主不能退群，请解散或转让' });
   g.members = (g.members || []).filter(x => x !== req.user.id);
+  g.admins = (g.admins || []).filter(x => x !== req.user.id);
+  g.joinRequests = (g.joinRequests || []).filter(r => r.userId !== req.user.id);
+  saveDB();
+  res.json({ ok: true });
+});
+
+/* 群主解散自己的群（作者可在作者后台强制解散） */
+app.post('/api/groups/:id/dissolve', auth, (req, res) => {
+  const g = db.groups.find(x => x.id === req.params.id);
+  if (!g) return res.status(404).json({ error: '群聊不存在' });
+  if (g.ownerId !== req.user.id && !isAuthor(req.user)) return res.status(403).json({ error: '只有群主可以解散群聊' });
+  db.groups = db.groups.filter(x => x.id !== g.id);
+  db.messages = db.messages.filter(m => m.gid !== g.id);
   saveDB();
   res.json({ ok: true });
 });
@@ -1299,10 +1431,17 @@ app.get('/api/groups/:id', auth, (req, res) => {
   const g = db.groups.find(x => x.id === req.params.id);
   if (!g) return res.status(404).json({ error: '群聊不存在' });
   if (!(g.members || []).includes(req.user.id)) return res.status(403).json({ error: '你不在该群' });
+  const admin = groupAdmin(g, req.user);
   const members = (g.members || []).map(id => db.users.find(u => u.id === id)).filter(Boolean).map(publicView);
+  const requests = admin ? (g.joinRequests || []).map(r => {
+    const u = db.users.find(x => x.id === r.userId);
+    return u ? { userId: u.id, nickname: u.nickname, avatar: u.avatar || '🎮', time: r.time } : null;
+  }).filter(Boolean) : [];
   res.json({
     group: {
       id: g.id, name: g.name, avatar: g.avatar || '', ownerId: g.ownerId, admins: g.admins || [],
+      code: g.code, searchable: g.searchable !== false, joinApproval: !!g.joinApproval,
+      requests,
       announcement: g.announcement || '', muteAll: !!g.muteAll,
       members, joinNotice: g.joinNotice || ''
     }
@@ -1367,6 +1506,7 @@ app.post('/api/groups/:id/kick', auth, (req, res) => {
   if (id === g.ownerId) return res.status(400).json({ error: '不能移除群主' });
   g.members = (g.members || []).filter(x => x !== id);
   g.admins = (g.admins || []).filter(x => x !== id);
+  g.joinRequests = (g.joinRequests || []).filter(r => r.userId !== id);
   saveDB();
   res.json({ ok: true });
 });
@@ -1403,6 +1543,20 @@ app.post('/api/groups/:id/messages', auth, (req, res) => {
   };
   pushMessage(m);
   res.json({ ok: true, message: m });
+});
+
+/* 群主/管理员删除群内消息（修复：之前前端误调用仅站长可用的世界频道删除接口） */
+app.delete('/api/groups/:id/messages/:mid', auth, (req, res) => {
+  const g = db.groups.find(x => x.id === req.params.id);
+  if (!g) return res.status(404).json({ error: '群聊不存在' });
+  if (!groupAdmin(g, req.user) && !isAuthor(req.user)) {
+    return res.status(403).json({ error: '只有群主或管理员可以删除群消息' });
+  }
+  const m = db.messages.find(x => x.id === req.params.mid && x.gid === g.id);
+  if (!m) return res.status(404).json({ error: '消息不存在' });
+  db.messages = db.messages.filter(x => x.id !== m.id);
+  saveDB();
+  res.json({ ok: true });
 });
 
 /* 作者：群聊总管理 */
@@ -1655,6 +1809,7 @@ app.delete('/api/author/users/:id', auth, (req, res) => {
   db.groups.forEach(g => {
     g.members = (g.members || []).filter(x => x !== id);
     g.admins = (g.admins || []).filter(x => x !== id);
+    g.joinRequests = (g.joinRequests || []).filter(r => r.userId !== id);
   });
   db.groups = db.groups.filter(g => g.ownerId !== id);
   db.messages = db.messages.filter(m => m.from !== id);
@@ -2306,6 +2461,7 @@ app.use((err, req, res, next) => {
   if (!Array.isArray(db.groups)) db.groups = [];
   if (!Array.isArray(db.servers)) db.servers = [];
   if (!Array.isArray(db.gameLogins)) db.gameLogins = [];
+  ensureGroupMeta();
   ensureGameSessions();
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3 };
   if (typeof db.settings.chatCooldown !== 'number') db.settings.chatCooldown = 3;
