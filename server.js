@@ -1527,7 +1527,7 @@ app.get('/api/groups/:id/messages', auth, (req, res) => {
   if (!(g.members || []).includes(req.user.id)) return res.status(403).json({ error: '你不在该群' });
   const after = Number(req.query.after) || 0;
   const list = db.messages.filter(m => m.gid === g.id && m.time > after).slice(-100);
-  res.json({ list, joinNotice: g.joinNotice || '' });
+  res.json({ list, joinNotice: g.joinNotice || '', joinNoticeTime: g.joinNoticeTime || 0 });
 });
 
 app.post('/api/groups/:id/messages', auth, (req, res) => {
@@ -2041,8 +2041,26 @@ app.post('/api/author/users/:id/role', auth, (req, res) => {
 });
 
 /* ================= 管理员后台 ================= */
+/* 管理后台用户列表：?lite=1 只返回列表展示所需字段（不含警告全文/战绩等），
+ * 避免用户多时每次轮询返回巨大的 JSON 导致管理页面加载慢、卡顿。
+ * 打开「查看」详情时再单独请求 /api/users/:id 拿完整资料。 */
+function adminUserLite(u) {
+  u = applyLowRepDisplay(u);
+  return {
+    id: u.id, nickname: u.nickname, avatar: u.avatar || '🎮',
+    account: u.account, email: u.email,
+    isAdmin: !!u.isAdmin,
+    tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
+    hidden: !!u.hidden, banned: !!u.banned, muted: !!u.muted,
+    reputation: repOf(u), points: typeof u.points === 'number' ? u.points : 0,
+    warningsCount: (u.warnings || []).length,
+    createdAt: u.createdAt || 0
+  };
+}
+
 app.get('/api/admin/users', auth, adminOnly, (req, res) => {
-  const list = db.users.map(meView).sort((a, b) => {
+  const lite = String(req.query.lite || '') === '1';
+  const list = db.users.map(u => lite ? adminUserLite(u) : meView(u)).sort((a, b) => {
     if (a.isAdmin !== b.isAdmin) return a.isAdmin ? -1 : 1;
     return b.createdAt - a.createdAt;
   });
