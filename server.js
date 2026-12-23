@@ -114,7 +114,7 @@ function rateLimit(req, res, next) {
 }
 
 /* ================= 数据层 ================= */
-const EMPTY_DB = { users: [], announcements: [], feedback: [], groups: [], servers: [], settings: { chatCooldown: 3 }, codes: {}, adminCodes: {} };
+const EMPTY_DB = { users: [], announcements: [], feedback: [], groups: [], servers: [], settings: { chatCooldown: 3 }, codes: {}, adminCodes: {}, otpCooldown: {} };
 let db = JSON.parse(JSON.stringify(EMPTY_DB));
 
 async function loadDB() {
@@ -543,6 +543,20 @@ function ensureAdmin() {
  *  接口
  * ========================================================== */
 
+/* 验证码发送冷却：按邮箱记录（写入数据库，服务重启也不重置），防止刷新页面/换接口刷验证码 */
+const OTP_COOLDOWN_MS = 60 * 1000;
+function otpCooldownLeft(email) {
+  if (!db.otpCooldown || typeof db.otpCooldown !== 'object' || Array.isArray(db.otpCooldown)) db.otpCooldown = {};
+  const until = Number(db.otpCooldown[String(email || '').toLowerCase()]) || 0;
+  const left = Math.ceil((until - Date.now()) / 1000);
+  return left > 0 ? left : 0;
+}
+function otpMarkSent(email) {
+  if (!db.otpCooldown || typeof db.otpCooldown !== 'object' || Array.isArray(db.otpCooldown)) db.otpCooldown = {};
+  db.otpCooldown[String(email || '').toLowerCase()] = Date.now() + OTP_COOLDOWN_MS;
+  saveDB();
+}
+
 /* 注册验证码 */
 app.post('/api/send-code', rateLimit, async (req, res) => {
   const email = String((req.body || {}).email || '').trim();
@@ -550,6 +564,8 @@ app.post('/api/send-code', rateLimit, async (req, res) => {
   if (db.users.some(u => (u.email || '').toLowerCase() === email.toLowerCase())) {
     return res.status(400).json({ error: '该邮箱已被注册' });
   }
+  const cdLeft = otpCooldownLeft(email);
+  if (cdLeft > 0) return res.status(429).json({ error: `验证码发送太频繁，请 ${cdLeft} 秒后再试`, wait: cdLeft });
   try {
     const r = await fetch(OTP_URL + '/send_code', {
       method: 'POST',
@@ -558,7 +574,8 @@ app.post('/api/send-code', rateLimit, async (req, res) => {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码发送失败' });
-    res.json({ ok: true });
+    otpMarkSent(email);
+    res.json({ ok: true, wait: Math.round(OTP_COOLDOWN_MS / 1000) });
   } catch (e) {
     console.error('[OTP] 发送失败：', e.message);
     res.status(502).json({ error: '验证码服务暂时不可用' });
@@ -674,6 +691,8 @@ app.post('/api/login/code/send', rateLimit, async (req, res) => {
   const user = db.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
   if (!user) return res.status(404).json({ error: '该邮箱未注册' });
   if (user.banned) return res.status(403).json({ error: '此账号已被封禁', banned: true, code: 'banned', banReason: user.banReason || '' });
+  const cdLeft = otpCooldownLeft(email);
+  if (cdLeft > 0) return res.status(429).json({ error: `验证码发送太频繁，请 ${cdLeft} 秒后再试`, wait: cdLeft });
   try {
     const r = await fetch(OTP_URL + '/send_code', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -681,7 +700,8 @@ app.post('/api/login/code/send', rateLimit, async (req, res) => {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码发送失败' });
-    res.json({ ok: true, dev: !!data.dev });
+    otpMarkSent(email);
+    res.json({ ok: true, dev: !!data.dev, wait: Math.round(OTP_COOLDOWN_MS / 1000) });
   } catch (e) {
     res.status(502).json({ error: '验证码服务暂时不可用' });
   }
@@ -714,6 +734,8 @@ app.post('/api/forgot/send', rateLimit, async (req, res) => {
   const email = String((req.body || {}).email || '').trim();
   const user = db.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
   if (!user) return res.status(404).json({ error: '该邮箱未注册' });
+  const cdLeft = otpCooldownLeft(email);
+  if (cdLeft > 0) return res.status(429).json({ error: `验证码发送太频繁，请 ${cdLeft} 秒后再试`, wait: cdLeft });
   try {
     const r = await fetch(OTP_URL + '/send_code', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -721,7 +743,8 @@ app.post('/api/forgot/send', rateLimit, async (req, res) => {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码发送失败' });
-    res.json({ ok: true });
+    otpMarkSent(email);
+    res.json({ ok: true, wait: Math.round(OTP_COOLDOWN_MS / 1000) });
   } catch (e) {
     res.status(502).json({ error: '验证码服务暂时不可用' });
   }
@@ -2490,6 +2513,8 @@ app.use((err, req, res, next) => {
   await loadDB();
   ['users', 'announcements', 'messages', 'feedback', 'groups'].forEach(k => { if (!Array.isArray(db[k])) db[k] = []; });
   ['codes', 'adminCodes'].forEach(k => { if (!db[k] || typeof db[k] !== 'object') db[k] = {}; });
+  if (!db.otpCooldown || typeof db.otpCooldown !== 'object' || Array.isArray(db.otpCooldown)) db.otpCooldown = {};
+  Object.keys(db.otpCooldown).forEach(k => { if (!(Number(db.otpCooldown[k]) > Date.now())) delete db.otpCooldown[k]; });
   db.users.forEach(u => {
     if (!Array.isArray(u.friends)) u.friends = [];
     if (!Array.isArray(u.friendRequests)) u.friendRequests = [];
