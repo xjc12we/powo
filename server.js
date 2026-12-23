@@ -1251,6 +1251,7 @@ function ensureGroupMeta() {
     if (!Array.isArray(g.joinRequests)) { g.joinRequests = []; changed = true; }
     if (typeof g.searchable !== 'boolean') { g.searchable = true; changed = true; }
     if (typeof g.joinApproval !== 'boolean') { g.joinApproval = false; changed = true; }
+    if (typeof g.official !== 'boolean') { g.official = false; changed = true; }
     if (!/^\d{8}$/.test(String(g.code || '')) || seen.has(g.code)) {
       g.code = genGroupCode(g);
       changed = true;
@@ -1268,7 +1269,8 @@ function groupSummary(g, me) {
     searchable: g.searchable !== false,
     joinApproval: !!g.joinApproval,
     requested: (g.joinRequests || []).some(r => r.userId === me.id),
-    requestsCount: ((g.members || []).includes(me.id) && groupAdmin(g, me)) ? (g.joinRequests || []).length : 0
+    requestsCount: ((g.members || []).includes(me.id) && groupAdmin(g, me)) ? (g.joinRequests || []).length : 0,
+    official: !!g.official
   };
 }
 
@@ -1285,6 +1287,7 @@ app.post('/api/groups', auth, (req, res) => {
     announcement: '', muteAll: false, createdAt: Date.now(), warns: [],
     searchable: b.searchable === undefined ? true : !!b.searchable,
     joinApproval: b.joinApproval === undefined ? false : !!b.joinApproval,
+    official: false,
     joinRequests: []
   };
   db.groups.push(g);
@@ -1447,6 +1450,7 @@ app.get('/api/groups/:id', auth, (req, res) => {
     group: {
       id: g.id, name: g.name, avatar: g.avatar || '', ownerId: g.ownerId, admins: g.admins || [],
       code: g.code, searchable: g.searchable !== false, joinApproval: !!g.joinApproval,
+      official: !!g.official,
       requests,
       announcement: g.announcement || '', muteAll: !!g.muteAll,
       members, joinNotice: g.joinNotice || ''
@@ -1573,9 +1577,22 @@ app.get('/api/author/groups', auth, (req, res) => {
     ownerName: (db.users.find(u => u.id === g.ownerId) || {}).nickname || '未知',
     members: (g.members || []).length, muteAll: !!g.muteAll,
     announcement: g.announcement || '', createdAt: g.createdAt,
-    warns: g.warns || []
+    warns: g.warns || [], code: g.code || '',
+    official: !!g.official,
+    authorOwned: g.ownerId === req.user.id
   }));
   res.json({ list });
+});
+
+/* 作者：给作者自己创建的群聊开启/关闭「官方认证」标签 */
+app.post('/api/author/groups/:id/official', auth, (req, res) => {
+  if (!isAuthor(req.user)) return res.status(403).json({ error: '无权限' });
+  const g = db.groups.find(x => x.id === req.params.id);
+  if (!g) return res.status(404).json({ error: '群聊不存在' });
+  if (g.ownerId !== req.user.id) return res.status(400).json({ error: '只能给作者自己创建的群聊设置官方认证' });
+  g.official = !!(req.body || {}).official;
+  saveDB();
+  res.json({ ok: true, official: g.official });
 });
 
 app.post('/api/author/groups/:id/dissolve', auth, (req, res) => {
