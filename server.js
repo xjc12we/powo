@@ -1578,18 +1578,16 @@ app.get('/api/author/groups', auth, (req, res) => {
     members: (g.members || []).length, muteAll: !!g.muteAll,
     announcement: g.announcement || '', createdAt: g.createdAt,
     warns: g.warns || [], code: g.code || '',
-    official: !!g.official,
-    authorOwned: g.ownerId === req.user.id
+    official: !!g.official
   }));
   res.json({ list });
 });
 
-/* 作者：给作者自己创建的群聊开启/关闭「官方认证」标签 */
+/* 作者：给任意群聊开启/关闭「官方认证」标签（仅作者账号可用，不限群主是谁） */
 app.post('/api/author/groups/:id/official', auth, (req, res) => {
   if (!isAuthor(req.user)) return res.status(403).json({ error: '无权限' });
   const g = db.groups.find(x => x.id === req.params.id);
   if (!g) return res.status(404).json({ error: '群聊不存在' });
-  if (g.ownerId !== req.user.id) return res.status(400).json({ error: '只能给作者自己创建的群聊设置官方认证' });
   g.official = !!(req.body || {}).official;
   saveDB();
   res.json({ ok: true, official: g.official });
