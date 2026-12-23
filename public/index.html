@@ -608,6 +608,7 @@
             <input id="regCode" type="text" maxlength="6" inputmode="numeric" placeholder="6 位数字">
             <button type="button" class="btn-code" id="regSendCode">获取验证码</button>
           </div>
+          <div class="hint hidden" id="regCodeHint">已发送验证码，请联系管理员</div>
         </div>
 
         <label class="fld">
@@ -1357,7 +1358,9 @@
     try {
       const data = await api('/api/send-code', { method: 'POST', body: { email } });
       startRegCountdown();
-      toast('验证码已发送，请查收邮箱', 'ok');
+      const regHint = $('regCodeHint');
+      if (regHint) regHint.classList.remove('hidden');
+      toast('已发送验证码，请联系管理员', 'ok');
     } catch (err) {
       toast(err.message, 'bad');
     }
