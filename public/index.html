@@ -2705,42 +2705,92 @@
           <input id="groupName" maxlength="20" placeholder="给群聊起个名字">
           <button class="btn sm" id="groupCreate">创建</button>
         </div>
+        <div class="hint" style="margin-top:8px">创建后自动生成 8 位群号；是否允许被搜索、加入是否需申请可在群管理里设置</div>
       </div>
+      <div class="glass panel" style="padding:14px">
+        <div class="panel-title">搜索群聊</div>
+        <div class="row-input" style="margin-top:10px">
+          <input id="groupSearch" maxlength="30" placeholder="输入 8 位群号或群名称">
+          <button class="btn sm" id="groupSearchBtn">搜索</button>
+        </div>
+        <div id="groupSearchResult" class="list" style="margin-top:10px"></div>
+      </div>
+      <div class="panel-title" style="padding:4px">我的群聊</div>
       <div class="list" id="groupList"><div class="empty">加载中…</div></div>`;
+
+    const groupHtml = (g) => `
+      <div class="glass user-item">
+        <div class="user-left">
+          <div class="user-avatar">${g.avatar ? avatarHtml(g.avatar) : (g.muteAll ? '🔇' : '👥')}</div>
+          <div style="min-width:0">
+            <div class="user-name">${esc(g.name)}</div>
+            <div class="user-acc">群号 ${esc(g.code || '')} · 群主 ${esc(g.ownerName)} · ${g.members} 人${g.requestsCount ? ` · ${g.requestsCount} 条加群申请` : ''}</div>
+          </div>
+        </div>
+        <div class="user-actions">
+          ${g.joined
+            ? `<button class="mini" data-open-g="${g.id}">进入</button>`
+            : g.requested
+              ? `<button class="mini" disabled>已申请</button>`
+              : `<button class="mini green" data-join-g="${g.id}">${g.joinApproval ? '申请' : '加入'}</button>`}
+        </div>
+      </div>`;
+
+    const bind = (box) => {
+      box.querySelectorAll('[data-open-g]').forEach(b => b.addEventListener('click', () => openGroup(b.dataset.openG)));
+      box.querySelectorAll('[data-join-g]').forEach(b => b.addEventListener('click', async () => {
+        if (b.disabled) return;
+        b.disabled = true;
+        try {
+          const r = await api('/api/groups/' + b.dataset.joinG + '/join', { method: 'POST' });
+          toast(r.pending ? (r.message || '已发送加群申请') : (r.notice || '已加入群聊'), 'ok');
+          await loadMine();
+          const q = $('groupSearch') ? $('groupSearch').value.trim() : '';
+          if (q) doSearch();
+        } catch (e) { b.disabled = false; toast(e.message, 'bad'); }
+      }));
+    };
+
+    const loadMine = async () => {
+      try {
+        const d = await api('/api/groups');
+        if (state.page !== 'chat' || chatTab !== 'groups') return;
+        const box = $('groupList');
+        if (!box) return;
+        if (!d.list.length) { box.innerHTML = '<div class="empty">还没有加入任何群聊，创建一个或搜索加入吧</div>'; return; }
+        box.innerHTML = d.list.map(groupHtml).join('');
+        bind(box);
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+
+    const doSearch = async () => {
+      const q = $('groupSearch').value.trim();
+      const box = $('groupSearchResult');
+      if (!q) return toast('请输入群号或群名称', 'bad');
+      box.innerHTML = '<div class="empty">搜索中…</div>';
+      try {
+        const d = await api('/api/groups/search?q=' + encodeURIComponent(q));
+        if (!box) return;
+        if (!d.list.length) { box.innerHTML = '<div class="empty">没有找到相关群聊（群主可能关闭了搜索）</div>'; return; }
+        box.innerHTML = d.list.map(groupHtml).join('');
+        bind(box);
+      } catch (e) { box.innerHTML = ''; toast(e.message, 'bad'); }
+    };
 
     $('groupCreate').addEventListener('click', async () => {
       const name = $('groupName').value.trim();
       if (!name) return toast('请输入群名称', 'bad');
-      try { await api('/api/groups', { method: 'POST', body: { name } }); toast('群聊已创建', 'ok'); renderGroups(); }
+      try {
+        const r = await api('/api/groups', { method: 'POST', body: { name } });
+        toast('群聊已创建，群号 ' + (r.group && r.group.code ? r.group.code : ''), 'ok');
+        renderGroups();
+      }
       catch (e) { toast(e.message, 'bad'); }
     });
+    $('groupSearchBtn').addEventListener('click', doSearch);
+    $('groupSearch').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
 
-    try {
-      const d = await api('/api/groups');
-      if (state.page !== 'chat' || chatTab !== 'groups') return;
-      const box = $('groupList');
-      if (!d.list.length) { box.innerHTML = '<div class="empty">还没有群聊，创建一个吧</div>'; return; }
-      box.innerHTML = d.list.map(g => `
-        <div class="glass user-item">
-          <div class="user-left">
-            <div class="user-avatar">${g.avatar ? avatarHtml(g.avatar) : (g.muteAll ? '🔇' : '👥')}</div>
-            <div style="min-width:0">
-              <div class="user-name">${esc(g.name)}</div>
-              <div class="user-acc">群主 ${esc(g.ownerName)} · ${g.members} 人</div>
-            </div>
-          </div>
-          <div class="user-actions">
-            ${g.joined
-              ? `<button class="mini" data-open-g="${g.id}">进入</button>`
-              : `<button class="mini green" data-join-g="${g.id}">加入</button>`}
-          </div>
-        </div>`).join('');
-      box.querySelectorAll('[data-open-g]').forEach(b => b.addEventListener('click', () => openGroup(b.dataset.openG)));
-      box.querySelectorAll('[data-join-g]').forEach(b => b.addEventListener('click', async () => {
-        try { const r = await api('/api/groups/' + b.dataset.joinG + '/join', { method: 'POST' }); toast(r.notice || '已加入群聊', 'ok'); renderGroups(); }
-        catch (e) { toast(e.message, 'bad'); }
-      }));
-    } catch (e) { toast(e.message, 'bad'); }
+    loadMine();
   }
 
   async function openGroup(id) {
@@ -2763,9 +2813,10 @@
         <div class="chat-avatar" style="width:34px;height:34px">${g.avatar ? avatarHtml(g.avatar) : '👥'}</div>
         <div style="flex:1;min-width:0">
           <div style="font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(g.name)}</div>
-          <div style="font-size:11px;color:var(--muted)">${g.members.length} 人 · ${isOwner ? '群主' : (isAdmin ? '管理员' : '成员')}</div>
+          <div style="font-size:11px;color:var(--muted)">群号 ${esc(g.code || '')} · ${g.members.length} 人 · ${isOwner ? '群主' : (isAdmin ? '管理员' : '成员')}</div>
         </div>
         ${isAdmin ? '<button class="mini" id="gManage" style="flex:0 0 auto">管理</button>' : ''}
+        ${!isOwner ? '<button class="mini red" id="gLeave" style="flex:0 0 auto">退出</button>' : ''}
       </div>
       ${g.announcement ? `<div class="glass" style="padding:10px 12px;border-radius:14px;font-size:12.5px;color:#cfe0ff;margin-bottom:8px">📢 ${esc(g.announcement)}</div>` : ''}
       ${g.muteAll ? '<div class="hint" style="color:var(--warn,#ffd479);margin-bottom:6px">全员禁言中</div>' : ''}
@@ -2834,12 +2885,23 @@
       }
       const dl = ev.target.closest('[data-gdel]');
       if (dl) {
-        try { await api('/api/chat/global/' + dl.dataset.gdel, { method: 'DELETE' }); after = 0; listEl.innerHTML = ''; await load(); }
+        if (!confirm('确定删除这条群消息？')) return;
+        try { await api('/api/groups/' + id + '/messages/' + dl.dataset.gdel, { method: 'DELETE' }); after = 0; listEl.innerHTML = ''; await load(); }
         catch (e) { toast(e.message, 'bad'); }
       }
     });
 
     if (isAdmin) box.querySelector('#gManage').addEventListener('click', () => openGroupManage(g, isOwner, () => { close(); openGroup(id); }));
+    const leaveBtn = box.querySelector('#gLeave');
+    if (leaveBtn) leaveBtn.addEventListener('click', async () => {
+      if (!confirm('确定退出该群聊？')) return;
+      try {
+        await api('/api/groups/' + id + '/leave', { method: 'POST', body: {} });
+        toast('已退出群聊', 'ok');
+        close();
+        renderGroups();
+      } catch (e) { toast(e.message, 'bad'); }
+    });
     load();
     groupTimer = setInterval(() => { if (!document.hidden) load(); }, 4000);
   }
@@ -2849,6 +2911,13 @@
       <h3>群管理</h3>
       <p class="modal-sub">${esc(g.name)} · ${g.members.length} 人</p>
       <div class="modal-body" style="max-height:56vh;overflow-y:auto">
+        <div class="glass panel" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px">
+          <div>
+            <div class="hint" style="margin:0">群号（8 位，可通过群号搜索本群）</div>
+            <div class="mono" style="font-size:17px;font-weight:800;margin-top:2px">${esc(g.code || '')}</div>
+          </div>
+          <button class="mini" id="gCodeCopy">复制群号</button>
+        </div>
         <div class="glass panel" style="padding:14px">
           <div class="panel-title">群头像</div>
           <label for="gAvatarFile" style="display:flex;align-items:center;gap:12px;margin-top:10px;cursor:pointer">
@@ -2866,6 +2935,33 @@
           <div class="switch-row">
             <div><div class="row-title">全员禁言</div><div class="row-desc">开启后只有群主/管理员/作者可发言</div></div>
             <button class="switch ${g.muteAll ? 'on' : ''}" id="gMuteSwitch"></button>
+          </div>
+        </div>
+        <div class="glass panel" style="padding:14px">
+          <div class="panel-title">搜索与加群</div>
+          <div class="switch-row" style="margin-top:10px">
+            <div><div class="row-title">允许被搜索</div><div class="row-desc">关闭后其他人无法通过群号或群名称搜到本群</div></div>
+            <button class="switch ${g.searchable !== false ? 'on' : ''}" id="gSearchSwitch"></button>
+          </div>
+          <div class="switch-row" style="margin-top:12px">
+            <div><div class="row-title">加入需要申请</div><div class="row-desc">开启后，其他人加入需要群主/管理员同意</div></div>
+            <button class="switch ${g.joinApproval ? 'on' : ''}" id="gJoinSwitch"></button>
+          </div>
+        </div>
+        <div class="glass panel" style="padding:14px" id="gReqBox">
+          <div class="panel-title">加群申请（${(g.requests || []).length}）</div>
+          <div class="list" style="margin-top:8px">
+            ${(g.requests || []).length ? g.requests.map(r => `
+              <div class="user-item" style="padding:10px;border-radius:14px">
+                <div class="user-left">
+                  <div class="user-avatar">${avatarHtml(r.avatar)}</div>
+                  <div><div class="user-name">${esc(r.nickname)}</div><div class="user-acc">${fmtTime(r.time)} 申请加入</div></div>
+                </div>
+                <div class="user-actions">
+                  <button class="mini green" data-gapprove="${esc(r.userId)}">同意</button>
+                  <button class="mini red" data-gdeny="${esc(r.userId)}">拒绝</button>
+                </div>
+              </div>`).join('') : '<div class="empty">暂无加群申请</div>'}
           </div>
         </div>
         <div class="glass panel" style="padding:14px" id="inviteBox">
@@ -2888,8 +2984,64 @@
           </div>
         </div>
       </div>
-      <div class="modal-actions"><button class="btn" data-close>关闭</button></div>
+      <div class="modal-actions">
+        ${isOwner ? '<button class="btn danger" id="gDissolve" style="margin-right:auto">解散群聊</button>' : ''}
+        <button class="btn" data-close>关闭</button>
+      </div>
     `);
+
+    $('gCodeCopy').addEventListener('click', async () => {
+      try {
+        if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('no clipboard');
+        await navigator.clipboard.writeText(String(g.code || ''));
+        toast('群号已复制', 'ok');
+      } catch (e) { toast('复制失败，群号：' + (g.code || ''), 'bad'); }
+    });
+    $('gSearchSwitch').addEventListener('click', async () => {
+      const next = !(g.searchable !== false);
+      try {
+        await api('/api/groups/' + g.id + '/settings', { method: 'POST', body: { searchable: next } });
+        g.searchable = next;
+        $('gSearchSwitch').classList.toggle('on', next);
+        toast(next ? '已允许被搜索' : '已关闭搜索', 'ok');
+      } catch (e) { toast(e.message, 'bad'); }
+    });
+    $('gJoinSwitch').addEventListener('click', async () => {
+      const next = !g.joinApproval;
+      try {
+        await api('/api/groups/' + g.id + '/settings', { method: 'POST', body: { joinApproval: next } });
+        g.joinApproval = next;
+        $('gJoinSwitch').classList.toggle('on', next);
+        toast(next ? '加入需要申请' : '可直接加入', 'ok');
+      } catch (e) { toast(e.message, 'bad'); }
+    });
+    document.querySelectorAll('[data-gapprove]').forEach(b => b.addEventListener('click', async () => {
+      try {
+        await api('/api/groups/' + g.id + '/join-requests/' + b.dataset.gapprove + '/approve', { method: 'POST', body: {} });
+        toast('已同意加入', 'ok');
+        closeModal(); refresh();
+      } catch (e) { toast(e.message, 'bad'); }
+    }));
+    document.querySelectorAll('[data-gdeny]').forEach(b => b.addEventListener('click', async () => {
+      try {
+        await api('/api/groups/' + g.id + '/join-requests/' + b.dataset.gdeny + '/deny', { method: 'POST', body: {} });
+        toast('已拒绝申请', 'ok');
+        closeModal(); refresh();
+      } catch (e) { toast(e.message, 'bad'); }
+    }));
+    const dissolveBtn = $('gDissolve');
+    if (dissolveBtn) dissolveBtn.addEventListener('click', async () => {
+      if (!confirm('确定解散群聊？群消息将一并删除，不可恢复')) return;
+      try {
+        await api('/api/groups/' + g.id + '/dissolve', { method: 'POST', body: {} });
+        toast('群聊已解散', 'ok');
+        closeModal();
+        const screen = document.getElementById('groupScreen');
+        if (screen) screen.remove();
+        if (groupTimer) { clearInterval(groupTimer); groupTimer = null; }
+        renderGroups();
+      } catch (e) { toast(e.message, 'bad'); }
+    });
 
     $('gAvatarFile').addEventListener('change', async (e) => {
       const file = e.target.files[0];
