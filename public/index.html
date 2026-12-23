@@ -1495,30 +1495,107 @@
     const a = document.activeElement;
     return !!(a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable));
   }
+  /* ===== 自动软刷新：每 3 秒刷新一次当前页面/界面（不整页刷新、不打断输入、不重置滚动） ===== */
+  let softBusy = false;
+  function softRefreshMe() {
+    return api('/api/me').then(d => {
+      const nu = d.user;
+      const sig = o => JSON.stringify({ s: o.stats, kd: o.kd, p: o.points, m: o.muted, g: o.gameOnline, n: o.nickname, a: o.avatar, t: o.tags, r: o.reputation, h: o.hidden });
+      const changed = sig(state.me) !== sig(nu);
+      state.me = nu;
+      return changed;
+    }).catch(e => {
+      if (e && e.banned) {
+        if (!window.__bannedShown) { window.__bannedShown = true; toast('此账号已被封禁', 'bad'); }
+        logoutLocal();
+      }
+      return false;
+    });
+  }
+  async function softRefreshNow() {
+    if (!state.token || !state.me || document.hidden) return;
+    if (softBusy) return;
+    softBusy = true;
+    try {
+      const meChanged = await softRefreshMe();
+      if (!state.token || !state.me) return;
+      if (meChanged) renderTop();
+      // 弹窗打开 / 正在输入时不打扰
+      if ($('modalRoot').classList.contains('show')) return;
+      if (isEditingField()) return;
+      // 群聊界面：只刷新头部（群名/官方认证/人数/公告/禁言），消息由轮询追加
+      const gs = document.getElementById('groupScreen');
+      if (gs) {
+        if (typeof gs.__refreshHeader === 'function') await gs.__refreshHeader();
+        return;
+      }
+      // 私聊 / 邮件 / 举报 / 管理子界面有自己的轮询或为一次性页面，不整体重绘
+      if (document.getElementById('dmScreen') || document.getElementById('adminScreen') || document.querySelector('.overlay-screen')) return;
+      const page = state.page;
+      if (page === 'home') {
+        if (meChanged) { const sy = window.scrollY; renderHome(); window.scrollTo(0, sy); }
+        else await renderLeaderboardTop();
+      } else if (page === 'news') {
+        await softRefreshNews();
+      } else if (page === 'profile') {
+        const ni = $('nickInput');
+        const dirty = ni && ni.dataset.dirty === '1';
+        if (meChanged && !dirty) { const sy = window.scrollY; renderProfile(); window.scrollTo(0, sy); }
+      } else if (page === 'admin') {
+        await softRefreshAdmin();
+      } else if (page === 'search') {
+        await softRefreshSearch();
+      } else if (page === 'chat') {
+        if (chatTab === 'groups' && typeof window.__softGroups === 'function') await window.__softGroups();
+        else if (chatTab === 'friends' && typeof window.__softFriends === 'function') await window.__softFriends();
+        else if (chatTab === 'feedback' && typeof window.__softFeedback === 'function') await window.__softFeedback();
+      }
+    } catch (e) { /* 软刷新失败不影响使用 */ }
+    finally { softBusy = false; }
+  }
+  async function softRefreshNews() {
+    let data;
+    try { data = await api('/api/announcements?lite=1'); } catch (e) { return; }
+    if (state.page !== 'news') return;
+    if (JSON.stringify(data.list) === JSON.stringify(state.announcements || [])) return;
+    if (state.me.isAdmin) {
+      const t = $('newsTitle'), c = $('newsContent'), pv = $('newsPreview');
+      if ((t && t.value.trim()) || (c && c.value.trim()) || (pv && pv.children.length)) return;
+    }
+    state.announcements = data.list;
+    if (data.authorId) state.authorId = data.authorId;
+    const sy = window.scrollY;
+    paintNews();
+    window.scrollTo(0, sy);
+  }
+  async function softRefreshAdmin() {
+    if (!state.me.isAdmin) return;
+    let data;
+    try { data = await api('/api/admin/users'); } catch (e) { return; }
+    if (state.page !== 'admin') return;
+    const sig = JSON.stringify(data.list);
+    if (sig === state.adminSig) return;
+    state.adminSig = sig;
+    state.adminUsers = data.list;
+    paintAdmin();
+  }
+  async function softRefreshSearch() {
+    const input = $('searchInput');
+    if (!input || document.activeElement === input) return;
+    const q = input.value.trim();
+    if (!q) return;
+    let data;
+    try { data = await api('/api/users/search?q=' + encodeURIComponent(q)); } catch (e) { return; }
+    if (state.page !== 'search' || !$('searchResults')) return;
+    const sig = JSON.stringify(data.list);
+    if (sig === state.searchSig) return;
+    state.searchSig = sig;
+    state.searchResults = data.list;
+    paintSearchResults();
+  }
   function startLiveSync() {
     if (liveTimer) return;
-    liveTimer = setInterval(async () => {
-      if (!state.token || !state.me || document.hidden) return;
-      try {
-        const d = await api('/api/me');
-        const nu = d.user;
-        const sig = o => JSON.stringify({ s: o.stats, kd: o.kd, p: o.points, m: o.muted, g: o.gameOnline });
-        const changed = sig(state.me) !== sig(nu);
-        state.me = nu;
-        if (state.page === 'home' && !document.hidden) renderLeaderboardTop();
-        if (!changed) return;
-        const sy = window.scrollY;
-        renderTop();
-        if (state.page === 'home') renderHome();
-        else if (state.page === 'profile' && !isEditingField()) renderProfile();
-        window.scrollTo(0, sy);
-      } catch (e) {
-        if (e.banned) {
-          if (!window.__bannedShown) { window.__bannedShown = true; toast('此账号已被封禁', 'bad'); }
-          logoutLocal();
-        }
-      }
-    }, 5000);
+    liveTimer = setInterval(() => { softRefreshNow(); }, 3000);
   }
 
   async function approveGameLogin() {
@@ -1718,13 +1795,15 @@
       const d = await api('/api/leaderboard?limit=5');
       const box = $('lbTop');
       if (!box) return;
-      if (!d.list.length) { box.innerHTML = '<div class="empty">还没有战绩数据</div>'; return; }
-      box.innerHTML = d.list.map(r => `
+      const html = d.list.length ? d.list.map(r => `
         <div class="row" style="padding:6px 0">
           <span style="flex:0 0 auto;width:22px;color:${r.rank <= 3 ? 'var(--gold)' : 'var(--muted)'};font-weight:800">${r.rank}</span>
           <span style="flex:1;min-width:0;text-align:left;color:#dbe6ff">${esc(r.user.nickname)}</span>
           <span style="font-weight:800">${r.kd}</span>
-        </div>`).join('');
+        </div>`).join('') : '<div class="empty">还没有战绩数据</div>';
+      if (box.dataset.html === html) return;
+      box.dataset.html = html;
+      box.innerHTML = html;
       $('lbAll').onclick = () => openLeaderboard('kd');
     } catch (e) {}
   }
@@ -2098,6 +2177,8 @@
     `;
 
     $('avatarBtn').addEventListener('click', openAvatarPicker);
+    const nickInputEl = $('nickInput');
+    if (nickInputEl) nickInputEl.addEventListener('input', () => { nickInputEl.dataset.dirty = '1'; });
 
     if (canChangeNick) {
       $('nickSave').addEventListener('click', async () => {
@@ -2236,6 +2317,7 @@
       try {
         const data = await api('/api/users/search?q=' + encodeURIComponent(q));
         state.searchResults = data.list;
+        state.searchSig = JSON.stringify(data.list);
         paintSearchResults();
       } catch (err) {
         toast(err.message, 'bad');
@@ -2499,16 +2581,19 @@
       } catch (e) { toast(e.message, 'bad'); }
     });
     load();
-    chatTimer = setInterval(() => { if (!document.hidden) load(); }, 4000);
+    chatTimer = setInterval(() => { if (!document.hidden) load(); }, 3000);
   }
 
-  async function paintFriends() {
+  async function paintFriends(pre) {
     stopChat();
-    $('chatBody').innerHTML = '<div class="empty">加载中…</div>';
-    let d;
-    try { d = await apiCached('/api/friends', 8000); }
-    catch (e) { toast(e.message, 'bad'); return; }
-    if (state.page !== 'chat') return;
+    let d = pre;
+    if (!d) {
+      $('chatBody').innerHTML = '<div class="empty">加载中…</div>';
+      try { d = await apiCached('/api/friends', 8000); }
+      catch (e) { toast(e.message, 'bad'); return; }
+      if (state.page !== 'chat') return;
+    }
+    state.friendsSig = JSON.stringify(d);
 
     const reqHtml = d.requests.length ? d.requests.map(r => `
       <div class="glass user-item">
@@ -2579,6 +2664,15 @@
       try { await api('/api/friends/unblock', { method: 'POST', body: { id: b.dataset.unblock } }); invalidateCache('/api/friends'); toast('已解除拉黑', 'ok'); paintFriends(); }
       catch (e) { toast(e.message, 'bad'); }
     }));
+    window.__softFriends = async () => {
+      if (state.page !== 'chat' || chatTab !== 'friends') return;
+      let nd;
+      try { nd = await api('/api/friends'); } catch (e) { return; }
+      if (state.page !== 'chat' || chatTab !== 'friends') return;
+      if (JSON.stringify(nd) === state.friendsSig) return;
+      invalidateCache('/api/friends');
+      paintFriends(nd);
+    };
   }
 
   async function renderFeedback() {
@@ -2605,13 +2699,13 @@
       } catch (e) { toast(e.message, 'bad'); }
     });
 
-    async function loadMine() {
+    async function loadMine(silent) {
       try {
         const d = await api('/api/feedback/mine');
         if (state.page !== 'chat') return;
         const box = $('fbMine');
-        if (!d.list.length) { box.innerHTML = '<div class="empty">还没有提交过反馈</div>'; return; }
-        box.innerHTML = d.list.map(f => `
+        if (!box) return;
+        const html = d.list.length ? d.list.map(f => `
           <div class="glass item">
             <div class="item-head">
               <div class="item-title" style="font-size:13.5px">${f.status === 'done' ? '已处理' : '等待处理'}</div>
@@ -2621,9 +2715,16 @@
             ${f.status === 'done' ? `<div class="warn-box" style="background:rgba(52,211,153,.08);border-color:rgba(52,211,153,.3);color:#bff5df">
               <b style="display:block;margin-bottom:4px">作者回复</b>${esc(f.reply)}
               <div style="margin-top:6px;font-size:11px;opacity:.7">${fmtTime(f.replyTime)}</div></div>` : ''}
-          </div>`).join('');
+          </div>`).join('') : '<div class="empty">还没有提交过反馈</div>';
+        if (box.dataset.html === html) return;
+        box.dataset.html = html;
+        box.innerHTML = html;
       } catch (e) { /* 忽略 */ }
     }
+    window.__softFeedback = async () => {
+      if (state.page !== 'chat' || chatTab !== 'feedback' || !$('fbMine')) return;
+      await loadMine(true);
+    };
     loadMine();
   }
 
@@ -2695,7 +2796,7 @@
       catch (e) { toast(e.message, 'bad'); }
     });
     load();
-    dmTimer = setInterval(() => { if (!document.hidden) load(); }, 4000);
+    dmTimer = setInterval(() => { if (!document.hidden) load(); }, 3000);
   }
 
 
@@ -2757,30 +2858,36 @@
       }));
     };
 
-    const loadMine = async () => {
+    const loadMine = async (silent) => {
       try {
         const d = await api('/api/groups');
         if (state.page !== 'chat' || chatTab !== 'groups') return;
         const box = $('groupList');
         if (!box) return;
-        if (!d.list.length) { box.innerHTML = '<div class="empty">还没有加入任何群聊，创建一个或搜索加入吧</div>'; return; }
-        box.innerHTML = d.list.map(groupHtml).join('');
+        const html = d.list.length ? d.list.map(groupHtml).join('') : '<div class="empty">还没有加入任何群聊，创建一个或搜索加入吧</div>';
+        if (box.dataset.html === html) return;
+        box.dataset.html = html;
+        box.innerHTML = html;
         bind(box);
-      } catch (e) { toast(e.message, 'bad'); }
+      } catch (e) { if (!silent) toast(e.message, 'bad'); }
     };
 
-    const doSearch = async () => {
-      const q = $('groupSearch').value.trim();
+    const doSearch = async (silent) => {
+      const input = $('groupSearch');
       const box = $('groupSearchResult');
-      if (!q) return toast('请输入群号或群名称', 'bad');
-      box.innerHTML = '<div class="empty">搜索中…</div>';
+      if (!input || !box) return;
+      const q = input.value.trim();
+      if (!q) { if (!silent) toast('请输入群号或群名称', 'bad'); return; }
+      if (!silent) box.innerHTML = '<div class="empty">搜索中…</div>';
       try {
         const d = await api('/api/groups/search?q=' + encodeURIComponent(q));
         if (!box) return;
-        if (!d.list.length) { box.innerHTML = '<div class="empty">没有找到相关群聊（群主可能关闭了搜索）</div>'; return; }
-        box.innerHTML = d.list.map(groupHtml).join('');
+        const html = d.list.length ? d.list.map(groupHtml).join('') : '<div class="empty">没有找到相关群聊（群主可能关闭了搜索）</div>';
+        if (box.dataset.html === html) return;
+        box.dataset.html = html;
+        box.innerHTML = html;
         bind(box);
-      } catch (e) { box.innerHTML = ''; toast(e.message, 'bad'); }
+      } catch (e) { if (!silent) { box.innerHTML = ''; box.dataset.html = ''; toast(e.message, 'bad'); } }
     };
 
     $('groupCreate').addEventListener('click', async () => {
@@ -2795,6 +2902,13 @@
     });
     $('groupSearchBtn').addEventListener('click', doSearch);
     $('groupSearch').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+
+    window.__softGroups = async () => {
+      if (state.page !== 'chat' || chatTab !== 'groups' || !$('groupList')) return;
+      await loadMine(true);
+      const si = $('groupSearch');
+      if (si && si.value.trim() && document.activeElement !== si) await doSearch(true);
+    };
 
     loadMine();
   }
@@ -2812,20 +2926,21 @@
 
     const box = document.createElement('div');
     box.id = 'groupScreen';
+    box.dataset.gid = id;
     box.style.cssText = 'position:fixed;inset:0;z-index:90;background:#05070e;display:flex;flex-direction:column;padding:12px 12px 16px';
     box.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;padding:2px 0 10px">
         <button class="mini" id="gBack" style="flex:0 0 auto;padding:8px 10px">←</button>
-        <div class="chat-avatar" style="width:34px;height:34px">${g.avatar ? avatarHtml(g.avatar) : '👥'}</div>
+        <div class="chat-avatar" id="gHeadAvatar" style="width:34px;height:34px">${g.avatar ? avatarHtml(g.avatar) : '👥'}</div>
         <div style="flex:1;min-width:0">
-          <div style="font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(g.name)}${officialTag(g)}</div>
-          <div style="font-size:11px;color:var(--muted)">群号 ${esc(g.code || '')} · ${g.members.length} 人 · ${isOwner ? '群主' : (isAdmin ? '管理员' : '成员')}</div>
+          <div id="gHeadTitle" style="font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(g.name)}${officialTag(g)}</div>
+          <div id="gHeadMeta" style="font-size:11px;color:var(--muted)">群号 ${esc(g.code || '')} · ${g.members.length} 人 · ${isOwner ? '群主' : (isAdmin ? '管理员' : '成员')}</div>
         </div>
         ${isAdmin ? '<button class="mini" id="gManage" style="flex:0 0 auto">管理</button>' : ''}
         ${!isOwner ? '<button class="mini red" id="gLeave" style="flex:0 0 auto">退出</button>' : ''}
       </div>
-      ${g.announcement ? `<div class="glass" style="padding:10px 12px;border-radius:14px;font-size:12.5px;color:#cfe0ff;margin-bottom:8px">📢 ${esc(g.announcement)}</div>` : ''}
-      ${g.muteAll ? '<div class="hint" style="color:var(--warn,#ffd479);margin-bottom:6px">全员禁言中</div>' : ''}
+      <div id="gAnnBar" class="glass" style="display:${g.announcement ? 'block' : 'none'};padding:10px 12px;border-radius:14px;font-size:12.5px;color:#cfe0ff;margin-bottom:8px">${g.announcement ? '📢 ' + esc(g.announcement) : ''}</div>
+      <div id="gMuteHint" class="hint" style="display:${g.muteAll ? 'block' : 'none'};color:var(--warn,#ffd479);margin-bottom:6px">全员禁言中</div>
       <div id="gList" style="flex:1;overflow-y:auto;padding:4px 2px"></div>
       <div class="row-input" style="margin-top:10px">
         <button class="emoji-btn" type="button">😊</button>
@@ -2838,6 +2953,36 @@
     let after = 0;
     const close = () => { if (groupTimer) { clearInterval(groupTimer); groupTimer = null; } box.remove(); };
     box.querySelector('#gBack').addEventListener('click', close);
+
+    /* 软刷新：只更新群头部（名称/官方认证/人数/公告/禁言），不动消息列表和输入框 */
+    box.__refreshHeader = async () => {
+      if (!box.isConnected) return;
+      let ng;
+      try { ng = (await api('/api/groups/' + id)).group; }
+      catch (e) {
+        toast(e.message || '群聊已不可用', 'bad');
+        close();
+        if (state.page === 'chat' && chatTab === 'groups') renderGroups();
+        return;
+      }
+      if (!box.isConnected) return;
+      const owner = ng.ownerId === state.me.id;
+      const adm = owner || (ng.admins || []).includes(state.me.id);
+      if (adm !== isAdmin) { close(); openGroup(id); return; }
+      const title = box.querySelector('#gHeadTitle');
+      if (title) title.innerHTML = esc(ng.name) + officialTag(ng);
+      const meta = box.querySelector('#gHeadMeta');
+      if (meta) meta.textContent = '群号 ' + (ng.code || '') + ' · ' + (ng.members || []).length + ' 人 · ' + (owner ? '群主' : (adm ? '管理员' : '成员'));
+      const av = box.querySelector('#gHeadAvatar');
+      if (av) av.innerHTML = ng.avatar ? avatarHtml(ng.avatar) : '👥';
+      const ann = box.querySelector('#gAnnBar');
+      if (ann) {
+        if (ng.announcement) { ann.style.display = 'block'; ann.textContent = '📢 ' + ng.announcement; }
+        else { ann.style.display = 'none'; ann.textContent = ''; }
+      }
+      const mh = box.querySelector('#gMuteHint');
+      if (mh) mh.style.display = ng.muteAll ? 'block' : 'none';
+    };
 
     const renderMsg = (m) => {
       const mine = m.from === me.id;
@@ -2909,7 +3054,7 @@
       } catch (e) { toast(e.message, 'bad'); }
     });
     load();
-    groupTimer = setInterval(() => { if (!document.hidden) load(); }, 4000);
+    groupTimer = setInterval(() => { if (!document.hidden) load(); }, 3000);
   }
 
   function openGroupManage(g, isOwner, refresh) {
@@ -3221,6 +3366,7 @@
       const data = await api('/api/admin/users');
       if (state.page !== 'admin') return;
       state.adminUsers = data.list;
+      state.adminSig = JSON.stringify(data.list);
     } catch (err) {
       toast(err.message, 'bad');
       state.adminUsers = [];
@@ -3367,6 +3513,7 @@
 
   function panelShell(title) {
     const wrap = document.createElement('div');
+    wrap.className = 'overlay-screen';
     wrap.style.cssText = 'position:fixed;inset:0;z-index:180;background:rgba(4,6,10,.97);display:flex;flex-direction:column';
     wrap.innerHTML = `<div style="display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.08)">
       <button class="btn sm" data-back>← 返回</button><div style="font-size:17px;font-weight:800">${title}</div></div>
