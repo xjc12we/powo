@@ -447,6 +447,8 @@
   .modal h3{font-size:17px;margin-bottom:6px}
   .modal .modal-sub{font-size:12.5px;color:var(--muted);margin-bottom:18px;line-height:1.6}
   .modal-body{display:flex;flex-direction:column;gap:12px;margin-bottom:18px}
+  /* max-height + overflow-y 的 flex 容器里，子项默认会被压缩，导致群管理/公告等弹窗里的内容只剩标题；固定不收缩，让容器滚动 */
+  .modal-body > *{flex:0 0 auto}
   .modal-actions{display:flex;gap:10px}
   .modal-actions .btn{margin:0}
   .emoji-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
