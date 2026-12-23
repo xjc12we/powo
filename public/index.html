@@ -769,6 +769,7 @@
       if (res.status === 401 && state.me) { logoutLocal(); }
       const err = new Error(data.error || '请求失败');
       err.nextAt = data.nextAt;
+      err.wait = data.wait;
       err.status = res.status;
       err.code = data.code || '';
       err.banned = !!data.banned;
@@ -1330,38 +1331,61 @@
   });
 
   /* ================= 注册 ================= */
-  let regTimer = null;
-  let regCountdown = 0;
-  const regSendBtn = $('regSendCode');
-
-  function startRegCountdown() {
-    regCountdown = 60;
-    regSendBtn.disabled = true;
-    regSendBtn.textContent = regCountdown + 's';
-    regTimer = setInterval(() => {
-      regCountdown--;
-      if (regCountdown <= 0) {
-        clearInterval(regTimer); regTimer = null;
-        regSendBtn.disabled = false;
-        regSendBtn.textContent = '获取验证码';
-      } else {
-        regSendBtn.textContent = regCountdown + 's';
-      }
-    }, 1000);
+  /* 验证码冷却：倒计时按「到期时间戳」计算并存入 localStorage，刷新页面不会重置；
+   * 服务端同样按邮箱做 60 秒冷却，换设备/清缓存也刷不了验证码。 */
+  const _otpTimers = {};
+  function otpCdUntil(key) {
+    try { const v = Number(localStorage.getItem(key) || 0); return v > Date.now() ? v : 0; } catch (e) { return 0; }
   }
+  function otpCdSave(key, wait) {
+    const until = Date.now() + (Number(wait) || 60) * 1000;
+    try { localStorage.setItem(key, String(until)); } catch (e) {}
+    return until;
+  }
+  function otpCdStart(key, btn, until) {
+    if (_otpTimers[key]) { clearInterval(_otpTimers[key]); delete _otpTimers[key]; }
+    const tick = () => {
+      const left = Math.ceil((until - Date.now()) / 1000);
+      if (left <= 0) {
+        if (_otpTimers[key]) { clearInterval(_otpTimers[key]); delete _otpTimers[key]; }
+        btn.disabled = false; btn.textContent = '获取验证码';
+        try { localStorage.removeItem(key); } catch (e) {}
+      } else {
+        btn.disabled = true; btn.textContent = left + 's';
+      }
+    };
+    tick();
+    if (until > Date.now()) _otpTimers[key] = setInterval(tick, 1000);
+  }
+  function otpCdReset(key, btn) {
+    if (_otpTimers[key]) { clearInterval(_otpTimers[key]); delete _otpTimers[key]; }
+    try { localStorage.removeItem(key); } catch (e) {}
+    btn.disabled = false; btn.textContent = '获取验证码';
+  }
+  function otpCdRestore(key, btn) {
+    const until = otpCdUntil(key);
+    if (until > Date.now()) otpCdStart(key, btn, until);
+  }
+
+  const regSendBtn = $('regSendCode');
+  const REG_CD_KEY = 'nova_cd_reg';
+  otpCdRestore(REG_CD_KEY, regSendBtn);
 
   regSendBtn.addEventListener('click', async () => {
     const email = $('regEmail').value.trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{3,17}@qq\.com$/i.test(email)) {
       return toast('请先填写正确的 QQ 邮箱', 'bad');
     }
+    const cd = otpCdUntil(REG_CD_KEY);
+    if (cd > Date.now()) return toast('验证码发送太频繁，请 ' + Math.ceil((cd - Date.now()) / 1000) + ' 秒后再试', 'bad');
     try {
       const data = await api('/api/send-code', { method: 'POST', body: { email } });
-      startRegCountdown();
+      otpCdStart(REG_CD_KEY, regSendBtn, otpCdSave(REG_CD_KEY, data.wait));
       const regHint = $('regCodeHint');
       if (regHint) regHint.classList.remove('hidden');
       toast('已发送验证码，请联系管理员', 'ok');
     } catch (err) {
+      if (err && err.wait) otpCdStart(REG_CD_KEY, regSendBtn, otpCdSave(REG_CD_KEY, err.wait));
       toast(err.message, 'bad');
     }
   });
@@ -1399,30 +1423,29 @@
       $('loginAccount').value = body.account;
       $('loginPassword').value = '';
       $('regForm').reset();
-      clearInterval(regTimer); regTimer = null;
-      regSendBtn.disabled = false; regSendBtn.textContent = '获取验证码';
+      otpCdReset(REG_CD_KEY, regSendBtn);
       switchAuth('login');
     } catch (err) {
       toast(err.message, 'bad');
     }
   });
 
-  let loginCodeTimer = null, loginCodeLeft = 0;
+  const CODE_CD_KEY = 'nova_cd_login';
+  otpCdRestore(CODE_CD_KEY, $('codeSendBtn'));
   $('codeSendBtn').addEventListener('click', async () => {
     const email = $('codeEmail').value.trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{3,17}@qq\.com$/i.test(email)) return toast('请输入正确的 QQ 邮箱', 'bad');
     const btn = $('codeSendBtn');
+    const cd = otpCdUntil(CODE_CD_KEY);
+    if (cd > Date.now()) return toast('验证码发送太频繁，请 ' + Math.ceil((cd - Date.now()) / 1000) + ' 秒后再试', 'bad');
     try {
-      await api('/api/login/code/send', { method: 'POST', body: { email } });
+      const data = await api('/api/login/code/send', { method: 'POST', body: { email } });
       toast('验证码已发送', 'ok');
-      loginCodeLeft = 60; btn.disabled = true; btn.textContent = loginCodeLeft + 's';
-      clearInterval(loginCodeTimer);
-      loginCodeTimer = setInterval(() => {
-        loginCodeLeft--;
-        if (loginCodeLeft <= 0) { clearInterval(loginCodeTimer); btn.disabled = false; btn.textContent = '获取验证码'; }
-        else btn.textContent = loginCodeLeft + 's';
-      }, 1000);
-    } catch (e) { toast(e.message, 'bad'); }
+      otpCdStart(CODE_CD_KEY, btn, otpCdSave(CODE_CD_KEY, data.wait));
+    } catch (e) {
+      if (e && e.wait) otpCdStart(CODE_CD_KEY, btn, otpCdSave(CODE_CD_KEY, e.wait));
+      toast(e.message, 'bad');
+    }
   });
 
   $('codeForm').addEventListener('submit', async e => {
@@ -1441,23 +1464,22 @@
     } catch (err) { toast(err.message, 'bad'); }
   });
 
-  let forgotTimer = null, forgotLeft = 0;
+  const FORGOT_CD_KEY = 'nova_cd_forgot';
+  otpCdRestore(FORGOT_CD_KEY, $('forgotSendCode'));
   $('forgotSendCode').addEventListener('click', async () => {
     const email = $('forgotEmail').value.trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{3,17}@qq\.com$/i.test(email)) return toast('请输入正确的 QQ 邮箱', 'bad');
     const btn = $('forgotSendCode');
+    const cd = otpCdUntil(FORGOT_CD_KEY);
+    if (cd > Date.now()) return toast('验证码发送太频繁，请 ' + Math.ceil((cd - Date.now()) / 1000) + ' 秒后再试', 'bad');
     try {
-      await api('/api/forgot/send', { method: 'POST', body: { email } });
+      const data = await api('/api/forgot/send', { method: 'POST', body: { email } });
       toast('验证码已发送，请查看邮箱/日志', 'ok');
-      forgotLeft = 60; btn.disabled = true;
-      btn.textContent = forgotLeft + 's';
-      clearInterval(forgotTimer);
-      forgotTimer = setInterval(() => {
-        forgotLeft--;
-        if (forgotLeft <= 0) { clearInterval(forgotTimer); btn.disabled = false; btn.textContent = '获取验证码'; }
-        else btn.textContent = forgotLeft + 's';
-      }, 1000);
-    } catch (e) { toast(e.message, 'bad'); }
+      otpCdStart(FORGOT_CD_KEY, btn, otpCdSave(FORGOT_CD_KEY, data.wait));
+    } catch (e) {
+      if (e && e.wait) otpCdStart(FORGOT_CD_KEY, btn, otpCdSave(FORGOT_CD_KEY, e.wait));
+      toast(e.message, 'bad');
+    }
   });
 
   $('forgotForm').addEventListener('submit', async e => {
@@ -1481,6 +1503,11 @@
     $('regForm').classList.toggle('hidden', name !== 'register');
     $('forgotForm').classList.toggle('hidden', name !== 'forgot');
     $('codeForm').classList.toggle('hidden', name !== 'code');
+    // 刷新后保持当前表单（#register / #forgot / #code）
+    try {
+      const h = name === 'login' ? '' : '#' + name;
+      if ((location.hash || '') !== h) history.replaceState(null, '', location.pathname + location.search + h);
+    } catch (e) {}
     if (name === 'login') $('loginAccount').focus({ preventScroll: true });
     else if (name === 'register') $('regEmail').focus({ preventScroll: true });
     else if (name === 'forgot') $('forgotEmail').focus({ preventScroll: true });
@@ -1497,6 +1524,9 @@
   /* ================= 主界面 ================= */
   function enterMain() {
     _etagCache.clear();
+    if (/^#(register|forgot|code)$/.test(location.hash || '')) {
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    }
     $('authView').classList.add('hidden');
     $('mainView').classList.remove('hidden');
     $('adminTab').classList.toggle('hidden', !state.me.isAdmin);
@@ -4028,6 +4058,12 @@
     }
   }
 
+  // 刷新后保持注册/验证码登录/找回密码页面，并恢复验证码冷却
+  (function restoreAuthState() {
+    if (state.token) return;
+    const h = String(location.hash || '').replace(/^#/, '');
+    if (h === 'register' || h === 'forgot' || h === 'code') switchAuth(h);
+  })();
   boot();
 })();
 </script>
