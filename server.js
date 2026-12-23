@@ -1381,10 +1381,16 @@ app.post('/api/groups/:id/settings', auth, (req, res) => {
   if (!g) return res.status(404).json({ error: '群聊不存在' });
   if (!groupAdmin(g, req.user)) return res.status(403).json({ error: '只有群主或管理员可以修改群设置' });
   const b = req.body || {};
+  if (b.name !== undefined) {
+    const name = String(b.name || '').trim();
+    if (!name) return res.status(400).json({ error: '群名称不能为空' });
+    if (name.length > 20) return res.status(400).json({ error: '群名称最多 20 字' });
+    g.name = name;
+  }
   if (typeof b.searchable === 'boolean') g.searchable = b.searchable;
   if (typeof b.joinApproval === 'boolean') g.joinApproval = b.joinApproval;
   saveDB();
-  res.json({ ok: true, searchable: g.searchable !== false, joinApproval: !!g.joinApproval });
+  res.json({ ok: true, name: g.name, searchable: g.searchable !== false, joinApproval: !!g.joinApproval });
 });
 
 app.post('/api/groups/:id/invite', auth, (req, res) => {
