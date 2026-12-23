@@ -1887,11 +1887,16 @@
     let d;
     try { d = await api('/api/leaderboard?limit=50&sort=' + sort); }
     catch (e) { toast(e.message, 'bad'); return; }
-    const rows = lbRowsHtml(d);
+    const rows = lbRowsHtml(d, sort);
+    const myPoints = state.me && typeof state.me.points === 'number' ? state.me.points : 0;
+    const myIdx = sort === 'points' && state.me ? d.list.findIndex(r => r.user.id === state.me.id) : -1;
+    const sub = sort === 'points'
+      ? '按简分排序 · 你的简分：' + myPoints + (myIdx >= 0 ? ' · 第 ' + (myIdx + 1) + ' 名' : '') + ' · 隐藏资料与被封禁的玩家不参与排名'
+      : '隐藏资料与被封禁的玩家不参与排名 · 每 5 秒自动刷新';
 
     openModal(`
       <h3>全服排行榜</h3>
-      <p class="modal-sub">隐藏资料与被封禁的玩家不参与排名 · 每 5 秒自动刷新</p>
+      <p class="modal-sub">${sub}</p>
       <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
         <button class="mini ${sort === 'kd' ? 'green' : ''}" data-lb="kd">KD</button>
         <button class="mini ${sort === 'kills' ? 'green' : ''}" data-lb="kills">击杀榜</button>
@@ -1909,12 +1914,13 @@
       try {
         const nd = await api('/api/leaderboard?limit=50&sort=' + (window.__lbSort || 'kd'));
         const el = document.getElementById('lbBody');
-        if (el) el.innerHTML = lbRowsHtml(nd);
+        if (el) el.innerHTML = lbRowsHtml(nd, window.__lbSort || 'kd');
       } catch (e) {}
     }, 5000);
   }
   let lbTimer = null;
-  function lbRowsHtml(d) {
+  function lbRowsHtml(d, sort) {
+    const s = sort || window.__lbSort || 'kd';
     return d.list.map(r => `
       <div class="row" style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)">
         <span style="flex:0 0 auto;width:28px;font-weight:800;color:${r.rank <= 3 ? 'var(--gold)' : 'var(--muted)'}">${r.rank}</span>
@@ -1922,7 +1928,7 @@
           <span style="color:#eaf0fb">${esc(r.user.nickname)}</span>
           <span style="display:block;font-size:11px;color:var(--muted)">击杀 ${r.kills} · 死亡 ${r.deaths} · ${fmtPlaytime(r.playtime)} · 简分 ${r.points ?? 0}</span>
         </span>
-        <span style="font-weight:800">${r.kd}</span>
+        <span style="font-weight:800">${s === 'points' ? (r.points ?? 0) : r.kd}</span>
       </div>`).join('') || '<div class="empty">暂无数据</div>';
   }
 
