@@ -2913,6 +2913,13 @@
       <h3>群管理</h3>
       <p class="modal-sub">${esc(g.name)} · ${g.members.length} 人</p>
       <div class="modal-body" style="max-height:56vh;overflow-y:auto">
+        <div class="glass panel" style="padding:14px">
+          <div class="panel-title">群名称</div>
+          <div class="row-input" style="margin-top:10px">
+            <input id="gNameInput" maxlength="20" value="${esc(g.name)}" placeholder="群名称（最多 20 字）">
+            <button class="btn sm" id="gNameSave">保存</button>
+          </div>
+        </div>
         <div class="glass panel" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px">
           <div>
             <div class="hint" style="margin:0">群号（8 位，可通过群号搜索本群）</div>
@@ -2992,6 +2999,18 @@
       </div>
     `);
 
+    $('gNameSave').addEventListener('click', async () => {
+      const name = $('gNameInput').value.trim();
+      if (!name) return toast('群名称不能为空', 'bad');
+      if (name.length > 20) return toast('群名称最多 20 字', 'bad');
+      if (name === g.name) return toast('群名称没有变化');
+      try {
+        await api('/api/groups/' + g.id + '/settings', { method: 'POST', body: { name } });
+        toast('群名称已修改', 'ok');
+        closeModal();
+        refresh();
+      } catch (e) { toast(e.message, 'bad'); }
+    });
     $('gCodeCopy').addEventListener('click', async () => {
       try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('no clipboard');
