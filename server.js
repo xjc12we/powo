@@ -114,7 +114,7 @@ function rateLimit(req, res, next) {
 }
 
 /* ================= 数据层 ================= */
-const EMPTY_DB = { users: [], announcements: [], feedback: [], groups: [], servers: [], settings: { chatCooldown: 3 }, codes: {}, adminCodes: {}, otpCooldown: {} };
+const EMPTY_DB = { users: [], announcements: [], feedback: [], groups: [], servers: [], settings: { chatCooldown: 3, msgMaxLen: 60 }, codes: {}, adminCodes: {}, otpCooldown: {} };
 let db = JSON.parse(JSON.stringify(EMPTY_DB));
 
 async function loadDB() {
@@ -1144,7 +1144,8 @@ app.post('/api/chat/global', auth, (req, res) => {
   if (req.user.muted) return res.status(403).json({ error: '你已被禁言，无法发言' });
   const text = String((req.body || {}).text || '').trim();
   if (!text) return res.status(400).json({ error: '内容不能为空' });
-  if (text.length > 300) return res.status(400).json({ error: '最多 300 字' });
+  const maxLen = globalMsgMaxLen();
+  if (text.length > maxLen) return res.status(400).json({ error: '最多 ' + maxLen + ' 字', max: maxLen });
   const m = {
     id: crypto.randomBytes(6).toString('hex'),
     from: req.user.id, name: req.user.nickname, avatar: req.user.avatar || '🎮',
@@ -1205,7 +1206,8 @@ app.post('/api/chat/dm/:id', auth, (req, res) => {
   if (me.muted) return res.status(403).json({ error: '你已被禁言，无法发言' });
   const text = String((req.body || {}).text || '').trim();
   if (!text) return res.status(400).json({ error: '内容不能为空' });
-  if (text.length > 300) return res.status(400).json({ error: '最多 300 字' });
+  const maxLen = globalMsgMaxLen();
+  if (text.length > maxLen) return res.status(400).json({ error: '最多 ' + maxLen + ' 字', max: maxLen });
   const m = {
     id: crypto.randomBytes(6).toString('hex'),
     from: me.id, to: other.id, name: me.nickname, avatar: me.avatar || '🎮',
@@ -1233,21 +1235,45 @@ function chatCooldownBlocked(req, res) {
   return false;
 }
 
+/* 单条消息最多字数：默认 60；作者可在设置里改全局值；群主/群管理员可给单个群单独设置 */
+const MSG_MAX_DEFAULT = 60;
+function globalMsgMaxLen() {
+  const v = Number(db.settings && db.settings.msgMaxLen);
+  return Number.isFinite(v) && v > 0 ? Math.min(500, Math.max(10, Math.round(v))) : MSG_MAX_DEFAULT;
+}
+function msgMaxLenFor(g) {
+  const own = g ? Number(g.msgMaxLen) : 0;
+  if (Number.isFinite(own) && own > 0) return Math.min(500, Math.max(10, Math.round(own)));
+  return globalMsgMaxLen();
+}
+
 /* 读取设置 */
 app.get('/api/settings', auth, (req, res) => {
-  res.json({ chatCooldown: Number(db.settings.chatCooldown) || 0 });
+  res.json({ chatCooldown: Number(db.settings.chatCooldown) || 0, msgMaxLen: globalMsgMaxLen() });
 });
 
-/* 作者调整冷却 */
+/* 作者调整聊天设置（发言冷却 / 单条消息最多字数） */
 app.post('/api/author/settings', auth, (req, res) => {
   if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
-    return res.status(403).json({ error: '只有作者可以调整发言冷却' });
+    return res.status(403).json({ error: '只有作者可以调整聊天设置' });
   }
-  const v = Number((req.body || {}).chatCooldown);
-  if (!Number.isFinite(v) || v < 0 || v > 60) return res.status(400).json({ error: '冷却需在 0-60 秒之间' });
-  db.settings.chatCooldown = Math.round(v);
+  const b = req.body || {};
+  let changed = false;
+  if (b.chatCooldown !== undefined) {
+    const v = Number(b.chatCooldown);
+    if (!Number.isFinite(v) || v < 0 || v > 60) return res.status(400).json({ error: '冷却需在 0-60 秒之间' });
+    db.settings.chatCooldown = Math.round(v);
+    changed = true;
+  }
+  if (b.msgMaxLen !== undefined) {
+    const v = Number(b.msgMaxLen);
+    if (!Number.isFinite(v) || v < 10 || v > 500) return res.status(400).json({ error: '消息字数上限需在 10-500 字之间' });
+    db.settings.msgMaxLen = Math.round(v);
+    changed = true;
+  }
+  if (!changed) return res.status(400).json({ error: '没有可保存的设置' });
   saveDB();
-  res.json({ ok: true, chatCooldown: db.settings.chatCooldown });
+  res.json({ ok: true, chatCooldown: db.settings.chatCooldown, msgMaxLen: globalMsgMaxLen() });
 });
 
 /* ================= 群聊 ================= */
@@ -1415,8 +1441,18 @@ app.post('/api/groups/:id/settings', auth, (req, res) => {
   }
   if (typeof b.searchable === 'boolean') g.searchable = b.searchable;
   if (typeof b.joinApproval === 'boolean') g.joinApproval = b.joinApproval;
+  if (b.msgMaxLen !== undefined) {
+    const v = Number(b.msgMaxLen);
+    if (!Number.isFinite(v) || v < 0 || v > 500) return res.status(400).json({ error: '消息字数上限需在 0-500 之间（0 表示跟随全局）' });
+    if (v === 0) delete g.msgMaxLen;
+    else if (v < 10) return res.status(400).json({ error: '消息字数上限最少 10 字（或填 0 跟随全局）' });
+    else g.msgMaxLen = Math.round(v);
+  }
   saveDB();
-  res.json({ ok: true, name: g.name, searchable: g.searchable !== false, joinApproval: !!g.joinApproval });
+  res.json({
+    ok: true, name: g.name, searchable: g.searchable !== false, joinApproval: !!g.joinApproval,
+    msgMaxLen: msgMaxLenFor(g), msgMaxLenOwn: Number(g.msgMaxLen) || 0
+  });
 });
 
 app.post('/api/groups/:id/invite', auth, (req, res) => {
@@ -1474,6 +1510,7 @@ app.get('/api/groups/:id', auth, (req, res) => {
       id: g.id, name: g.name, avatar: g.avatar || '', ownerId: g.ownerId, admins: g.admins || [],
       code: g.code, searchable: g.searchable !== false, joinApproval: !!g.joinApproval,
       official: !!g.official,
+      msgMaxLen: msgMaxLenFor(g), msgMaxLenOwn: Number(g.msgMaxLen) || 0,
       requests,
       announcement: g.announcement || '', muteAll: !!g.muteAll,
       members, joinNotice: g.joinNotice || ''
@@ -1565,7 +1602,8 @@ app.post('/api/groups/:id/messages', auth, (req, res) => {
   }
   const text = String((req.body || {}).text || '').trim();
   if (!text) return res.status(400).json({ error: '内容不能为空' });
-  if (text.length > 300) return res.status(400).json({ error: '最多 300 字' });
+  const maxLen = msgMaxLenFor(g);
+  if (text.length > maxLen) return res.status(400).json({ error: '最多 ' + maxLen + ' 字', max: maxLen });
   const m = {
     id: crypto.randomBytes(6).toString('hex'),
     gid: g.id, from: req.user.id, name: req.user.nickname,
@@ -2535,8 +2573,9 @@ app.use((err, req, res, next) => {
   if (!Array.isArray(db.gameLogins)) db.gameLogins = [];
   ensureGroupMeta();
   ensureGameSessions();
-  if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3 };
+  if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.chatCooldown !== 'number') db.settings.chatCooldown = 3;
+  if (typeof db.settings.msgMaxLen !== 'number' || !(db.settings.msgMaxLen > 0)) db.settings.msgMaxLen = 60;
   let statsMigrated = false;
   db.users.forEach(u => {
     if (!Array.isArray(u.friends)) u.friends = [];
