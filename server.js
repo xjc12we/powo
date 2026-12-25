@@ -2796,6 +2796,9 @@ app.post('/api/author/shop/item', auth, (req, res) => {
   let color = String(b.color || '').trim();
   if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) return res.status(400).json({ error: '颜色格式应为 #RRGGBB' });
   if (!color) color = '#ffd479';
+  if (b.price !== undefined && b.price !== null && b.price !== '' && !isFinite(Number(b.price))) {
+    return res.status(400).json({ error: '价格格式不正确，应为非负整数' });
+  }
   const price = Math.max(0, Math.min(1000000, Math.floor(Number(b.price) || 0)));
   const id = String(b.id || '').trim();
   if (id) {
