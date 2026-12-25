@@ -661,6 +661,7 @@
       <button data-page="news"><span class="ico">📢</span>公告</button>
       <button data-page="chat"><span class="ico">💬</span>聊天</button>
       <button data-page="profile"><span class="ico">👤</span>个人信息</button>
+      <button data-page="shop"><span class="ico">🛒</span>商店</button>
       <button data-page="search"><span class="ico">🔍</span>找玩家</button>
       <button data-page="admin" id="adminTab" class="hidden"><span class="ico">🛡️</span>管理</button>
     </nav>
@@ -1716,19 +1717,37 @@
     const params = new URLSearchParams(location.search);
     const code = params.get('gamecode');
     if (!code || !state.token) return;
-    try {
-      const d = await api('/api/game/login/approve', { method: 'POST', body: { code } });
-      toast('已授权游戏登录（' + (d.nickname || '') + '），可以返回游戏', 'ok');
+    // 第二十三轮：不再自动同意——先弹「是否确认登录」，确认才授权，拒绝就把登录码标为 rejected（游戏端会提示被拒绝）。
+    if (window.__gameLoginPrompt === code) return;
+    window.__gameLoginPrompt = code;
+    const nick = (state.me && state.me.nickname) ? state.me.nickname : '';
+    openModal(`<h3>是否确认登录游戏？</h3><p class="modal-sub">游戏端请求登录账号「${esc(nick)}」。确认后该设备即可进入游戏；拒绝则本次登录失效。</p>
+      <div class="modal-actions"><button class="btn" id="glDeny">拒绝</button><button class="btn" id="glOk">确认登录</button></div>`);
+    const done = () => {
       params.delete('gamecode');
       history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params.toString() : ''));
-    } catch (e) {
-      const msg = e.message || '游戏登录授权失败';
-      if (!window.__gameLoginErrShown) {
-        window.__gameLoginErrShown = true;
+      window.__gameLoginPrompt = '';
+    };
+    $('glOk').addEventListener('click', async () => {
+      try {
+        const d = await api('/api/game/login/approve', { method: 'POST', body: { code } });
+        closeModal();
+        toast('登录成功：' + (d.nickname || nick) + '，可以返回游戏', 'ok');
+        done();
+      } catch (e) {
+        const msg = e.message || '游戏登录授权失败';
+        closeModal();
         toast(msg, 'bad');
         openModal(`<h3>游戏登录授权失败</h3><p class="modal-sub">${esc(msg)}</p><div class="modal-actions"><button class="btn" data-close>我知道了</button></div>`);
+        done();
       }
-    }
+    });
+    $('glDeny').addEventListener('click', async () => {
+      try { await api('/api/game/login/reject', { method: 'POST', body: { code } }); } catch (e) {}
+      closeModal();
+      toast('已拒绝本次登录', 'ok');
+      done();
+    });
   }
 
   function checkRepWarning() {
@@ -1801,7 +1820,7 @@
       b.classList.toggle('active', b.dataset.page === page);
     });
     const host = $('pageHost');
-    const order = ['home', 'news', 'chat', 'profile', 'search', 'admin'];
+    const order = ['home', 'news', 'chat', 'profile', 'shop', 'search', 'admin'];
     const prevIdx = order.indexOf(state.prevPage || 'home');
     const nextIdx = order.indexOf(page);
     const dir = nextIdx >= prevIdx ? 1 : -1;
@@ -1814,6 +1833,7 @@
     if (page === 'home') renderHome();
     else if (page === 'news') renderNews();
     else if (page === 'profile') renderProfile();
+    else if (page === 'shop') renderShop();
     else if (page === 'search') renderSearch();
     else if (page === 'chat') renderChat();
     else if (page === 'admin') renderAdmin();
@@ -1846,7 +1866,7 @@
         <div class="hero-top">
           <div class="hero-avatar">${avatarHtml(me.avatar)}</div>
           <div style="min-width:0">
-            <div class="hero-name">${nameHtml(me)}${tagsHtml(me.tags, me.isAdmin)}</div>
+            <div class="hero-name">${nameHtml(me)}${titleBadge(me.title)}${tagsHtml(me.tags, me.isAdmin)}</div>
             <div class="hero-id">ID · ${groupId(me.id)}</div>
             ${me.bio ? `<div style="font-size:12.5px;color:#b9c6e2;margin-top:6px;line-height:1.6">${esc(me.bio)}</div>` : ''}
           </div>
@@ -2246,6 +2266,10 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
   <div class="hint" id="gvNow" style="margin-top:6px"></div>
 </div>` : ''}
 
+      <div class="glass panel" style="padding:12px 16px;margin-bottom:8px">
+        <div class="row" style="cursor:pointer" id="invRow"><span>背包管理</span><span style="font-weight:800;color:var(--acc2)">查看 ›</span></div>
+      </div>
+
       <div class="glass panel">
         <div class="panel-title">联机战绩</div>
         <div class="row"><span>KD（每击杀 +0.1）</span><span style="font-weight:800">${me.kd}</span></div>
@@ -2259,7 +2283,7 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
         <div class="profile-head">
           <button class="avatar-lg" id="avatarBtn">${avatarHtml(me.avatar)}</button>
           <div style="min-width:0">
-            <div class="profile-name">${nameHtml(me)}</div>
+            <div class="profile-name">${nameHtml(me)}${titleBadge(me.title)}</div>
             <div class="tags">${tagsHtml(me.tags, me.isAdmin)}</div>
           </div>
         </div>
@@ -2364,6 +2388,8 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
       });
     }
 
+    if ($('invRow')) $('invRow').addEventListener('click', openInventory);
+
     // 作者：游戏版本控制（仅作者可见的「个人信息」面板）
     if ($('gameVersionPanel')) {
       api('/api/author/game-version').then(d => {
@@ -2416,6 +2442,156 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
         });
       });
     }
+  }
+
+  /* ---------- 商店 / 背包（称号兑换） ---------- */
+  function titleBadge(t) {
+    if (!t || !t.name) return '';
+    return ` <span class="tag" style="color:${t.color || '#ffd479'};border:1px solid ${t.color || '#ffd479'}66">${esc(t.name)}</span>`;
+  }
+  const SHOP_CATS = [['title', '称号兑换'], ['weapon', '枪械兑换'], ['knife', '刀具兑换']];
+  async function renderShop() {
+    const me = state.me;
+    const isAuthor = me && me.email === '3546710072@qq.com';
+    let d;
+    try { d = await api('/api/shop'); } catch (e) { toast(e.message || '加载失败', 'bad'); return; }
+    let authorHtml = '';
+    if (isAuthor) {
+      authorHtml = `<div class="glass panel" style="padding:12px 16px;margin-bottom:8px">
+        <div class="row"><span style="font-weight:800">商城管理（仅作者）</span><span style="font-size:11px;color:var(--muted)">上架 / 改价 / 开放</span></div>
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+          <button class="mini ${d.open ? 'green' : 'red'}" id="shopOpenBtn">${d.open ? '商城开放中（点击关闭）' : '商城已关闭（点击开放）'}</button>
+          ${SHOP_CATS.map(([k, n]) => `<button class="mini ${d.categories[k] ? 'green' : ''}" data-shopcat="${k}">${n}${d.categories[k] ? ' ✓' : ' ✗'}</button>`).join('')}
+        </div>
+        <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center">
+          <input id="shopNewName" maxlength="12" placeholder="称号名称" style="width:104px">
+          <input id="shopNewColor" type="color" value="#ffd479" style="width:44px;height:34px;border:0;background:transparent">
+          <input id="shopNewPrice" type="number" min="0" placeholder="价格" style="width:76px">
+          <button class="mini green" id="shopNewBtn">上架称号</button>
+        </div>
+        <div class="hint">目前只开放「称号制作与上架」；点下方商品的「改价」可改价格/上下架。</div>
+      </div>`;
+    }
+    const rows = d.items.length ? d.items.map(it => {
+      const can = !it.owned && d.points >= it.price && d.open && d.categories[it.kind];
+      let right;
+      if (it.owned) {
+        right = it.equipped ? '<span style="color:var(--ok);font-weight:800">已装备</span>' : `<button class="mini green" data-eq="${it.id}">装备</button>`;
+      } else {
+        right = `<button class="mini ${can ? 'green' : ''}" data-buy="${it.id}" ${can ? '' : 'disabled'}>${d.open ? '兑换 ' + it.price : '未开放'}</button>`;
+      }
+      const edit = isAuthor ? `<button class="mini" data-shopedit="${it.id}">改价</button>` : '';
+      return `<div class="row" style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)">
+        <span style="flex:1;min-width:0;text-align:left">
+          <span style="font-weight:800;color:${it.color || '#ffd479'}">${esc(it.name)}</span>
+          <span style="display:block;font-size:11px;color:var(--muted)">${it.kind === 'title' ? '称号' : (it.kind === 'weapon' ? '枪械' : '刀具')} · ${it.price} 简分${it.owned ? ' · 已拥有' : ''}</span>
+        </span>
+        <span style="display:flex;gap:6px;align-items:center">${edit}${right}</span>
+      </div>`;
+    }).join('') : '<div class="empty">暂无商品</div>';
+    $('pageHost').innerHTML = `<div class="page-title">商店</div>
+      <div class="glass panel" style="padding:12px 16px;margin-bottom:8px">
+        <div class="row"><span>我的简分</span><span style="font-weight:800">${d.points}</span></div>
+        <div class="hint" style="margin-top:4px">${d.open ? '商城开放中：用简分兑换称号（每个账号每件只能兑换一次，只能装备一个称号）。' : '商城暂未开放。'}</div>
+      </div>
+      ${authorHtml}
+      <div class="glass panel">
+        <div class="panel-title">称号兑换</div>
+        <div class="hint" style="margin-bottom:6px">枪械兑换 / 刀具兑换 暂未开放</div>
+        ${rows}
+      </div>`;
+    if (isAuthor) {
+      $('shopOpenBtn').addEventListener('click', async () => {
+        try { await api('/api/author/shop/state', { method: 'POST', body: { open: !d.open } }); toast('已保存', 'ok'); renderShop(); } catch (e) { toast(e.message, 'bad'); }
+      });
+      document.querySelectorAll('[data-shopcat]').forEach(b => b.addEventListener('click', async () => {
+        const k = b.dataset.shopcat; const cats = { ...d.categories }; cats[k] = !cats[k];
+        try { await api('/api/author/shop/state', { method: 'POST', body: { categories: cats } }); toast('已保存', 'ok'); renderShop(); } catch (e) { toast(e.message, 'bad'); }
+      }));
+      $('shopNewBtn').addEventListener('click', async () => {
+        const name = ($('shopNewName').value || '').trim();
+        const price = Number($('shopNewPrice').value || 0);
+        const color = $('shopNewColor').value || '#ffd479';
+        if (!name) return toast('请填写称号名称', 'bad');
+        try { await api('/api/author/shop/item', { method: 'POST', body: { kind: 'title', name, color, price } }); toast('已上架：' + name, 'ok'); renderShop(); } catch (e) { toast(e.message, 'bad'); }
+      });
+    }
+    document.querySelectorAll('[data-buy]').forEach(b => b.addEventListener('click', async () => {
+      const id = b.dataset.buy; const it = d.items.find(x => x.id === id);
+      if (!it) return;
+      if (!confirm('确认用 ' + it.price + ' 简分兑换「' + it.name + '」？')) return;
+      try { const r = await api('/api/shop/buy', { method: 'POST', body: { itemId: id } }); toast('兑换成功：' + it.name + '（剩余 ' + r.points + ' 简分）', 'ok'); renderShop(); } catch (e) { toast(e.message, 'bad'); }
+    }));
+    document.querySelectorAll('[data-eq]').forEach(b => b.addEventListener('click', async () => {
+      try { await api('/api/shop/equip', { method: 'POST', body: { itemId: b.dataset.eq } }); toast('已装备称号', 'ok'); renderShop(); } catch (e) { toast(e.message, 'bad'); }
+    }));
+    document.querySelectorAll('[data-shopedit]').forEach(b => b.addEventListener('click', () => {
+      const it = d.items.find(x => x.id === b.dataset.shopedit);
+      if (!it) return;
+      openModal(`<h3>编辑商品（仅作者）</h3><p class="modal-sub">${esc(it.name)}</p>
+        <div class="modal-body">
+          <label class="fld"><span>名称</span><input id="edName" maxlength="12" value="${esc(it.name)}"></label>
+          <label class="fld"><span>颜色</span><input id="edColor" type="color" value="${it.color || '#ffd479'}"></label>
+          <label class="fld"><span>价格（简分）</span><input id="edPrice" type="number" min="0" value="${it.price}"></label>
+        </div>
+        <div class="modal-actions"><button class="btn" data-close>取消</button><button class="btn" id="edSave">保存</button></div>`);
+      $('edSave').addEventListener('click', async () => {
+        try {
+          await api('/api/author/shop/item', { method: 'POST', body: { id: it.id, kind: 'title', name: $('edName').value.trim(), color: $('edColor').value, price: Number($('edPrice').value || 0) } });
+          closeModal(); toast('已保存', 'ok'); renderShop();
+        } catch (e) { toast(e.message, 'bad'); }
+      });
+    }));
+  }
+
+  /* ---------- 背包管理（单独界面，左上角返回） ---------- */
+  async function openInventory() {
+    let d;
+    try { d = await api('/api/inventory'); } catch (e) { toast(e.message || '加载失败', 'bad'); return; }
+    const rows = d.items.length ? d.items.map(it => `
+      <div class="row" data-inv="${it.id}" style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06);cursor:pointer">
+        <span style="flex:1;min-width:0;text-align:left">
+          <span style="font-weight:800;color:${it.color || '#ffd479'}">${esc(it.name)}</span>
+          <span style="display:block;font-size:11px;color:var(--muted)">${it.kind === 'title' ? '称号' : (it.kind === 'weapon' ? '枪械' : '刀具')} · 获得于 ${it.acquiredDate}${it.equipped ? ' · 已装备' : ''}</span>
+        </span>
+        <span style="color:var(--muted)">›</span>
+      </div>`).join('') : '<div class="empty">背包里还没有东西，去商店兑换吧</div>';
+    $('pageHost').innerHTML = `
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+        <button class="mini" id="invBack">← 返回</button>
+        <div class="page-title" style="margin:0">背包管理</div>
+      </div>
+      <div class="glass panel" style="padding:12px 16px;margin-bottom:8px">
+        <div class="row"><span>我的简分</span><span style="font-weight:800">${d.points}</span></div>
+        <div class="hint" style="margin-top:4px">点击商品可查看具体获取时间（年月日）</div>
+      </div>
+      <div class="glass panel">${rows}</div>`;
+    $('invBack').addEventListener('click', () => renderPage('profile'));
+    document.querySelectorAll('[data-inv]').forEach(el => el.addEventListener('click', () => {
+      const it = d.items.find(x => x.id === el.dataset.inv);
+      if (!it) return;
+      const dt = new Date(it.acquiredAt);
+      const ymd = dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
+      const hm = String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0');
+      openModal(`<h3>${esc(it.name)}</h3><p class="modal-sub">${it.kind === 'title' ? '称号' : '物品'}</p>
+        <div class="modal-body">
+          <div class="row"><span>获取时间</span><span style="font-weight:800">${ymd} ${hm}</span></div>
+          <div class="row"><span>日期</span><span>${ymd}</span></div>
+          <div class="row"><span>兑换价格</span><span>${it.price} 简分</span></div>
+          <div class="row"><span>状态</span><span>${it.equipped ? '已装备' : '未装备'}</span></div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn" data-close>关闭</button>
+          ${it.kind === 'title' ? (it.equipped ? '<button class="btn" id="invUnequip">卸下称号</button>' : '<button class="btn" id="invEquip">装备称号</button>') : ''}
+        </div>`);
+      const eqBtn = $('invEquip'); const unBtn = $('invUnequip');
+      if (eqBtn) eqBtn.addEventListener('click', async () => {
+        try { await api('/api/shop/equip', { method: 'POST', body: { itemId: it.id } }); closeModal(); toast('已装备称号：' + it.name, 'ok'); openInventory(); } catch (e) { toast(e.message, 'bad'); }
+      });
+      if (unBtn) unBtn.addEventListener('click', async () => {
+        try { await api('/api/shop/equip', { method: 'POST', body: { itemId: '' } }); closeModal(); toast('已卸下称号', 'ok'); openInventory(); } catch (e) { toast(e.message, 'bad'); }
+      });
+    }));
   }
 
   function openAvatarPicker() {
