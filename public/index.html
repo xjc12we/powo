@@ -2233,6 +2233,18 @@
     ${me.email === '3546710072@qq.com' ? '<button class="mini" id="pointsRequests">简分审批</button>' : ''}
   </div>
 </div>
+${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPanel" style="padding:12px 16px;margin-bottom:8px">
+  <div class="row"><span style="font-weight:800">游戏版本控制（仅作者）</span><span style="font-size:11px;color:var(--muted)">仅作者可见</span></div>
+  <div class="hint" style="margin-top:4px">游戏登录时核对版本：不在下面区间内的游戏版本不让登录，网页和游戏都会提示「版本过低或者不支持，请提升游戏版本」。留空表示该端不限制。</div>
+  <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center">
+    <span style="font-size:12px;color:var(--muted)">支持最低游戏版本</span>
+    <input id="gvMin" maxlength="12" placeholder="例如 0.4.2" style="width:110px">
+    <span style="font-size:12px;color:var(--muted)">支持最高游戏版本</span>
+    <input id="gvMax" maxlength="12" placeholder="例如 0.4.2" style="width:110px">
+    <button class="mini" id="gvSave">保存</button>
+  </div>
+  <div class="hint" id="gvNow" style="margin-top:6px"></div>
+</div>` : ''}
 
       <div class="glass panel">
         <div class="panel-title">联机战绩</div>
@@ -2240,7 +2252,7 @@
         <div class="row"><span>击杀数</span><span>${(me.stats || {}).kills ?? 0}</span></div>
         <div class="row"><span>被击杀数</span><span>${(me.stats || {}).deaths ?? 0}</span></div>
         <div class="row"><span>游玩时长（仅联机）</span><span>${fmtPlaytime((me.stats || {}).playtime)}</span></div>
-        <div class="hint">训练场与单人模式不计入 KD、简分和游玩时长；仅在服务器/局域网联机时累计。</div>
+        <div class="hint">训练场与单人模式不计入 KD 和游玩时长；简分来自每日打卡与作者调整，击杀不会增加简分。</div>
       </div>
 
       <div class="glass panel">
@@ -2349,6 +2361,26 @@
         try { await api('/api/logout', { method: 'POST' }); } catch (e) {}
         logoutLocal();
         toast('已退出登录', 'ok');
+      });
+    }
+
+    // 作者：游戏版本控制（仅作者可见的「个人信息」面板）
+    if ($('gameVersionPanel')) {
+      api('/api/author/game-version').then(d => {
+        if ($('gvMin')) $('gvMin').value = d.min || '';
+        if ($('gvMax')) $('gvMax').value = d.max || '';
+        if ($('gvNow')) $('gvNow').textContent = '当前生效：最低 ' + (d.min || '不限') + ' ／ 最高 ' + (d.max || '不限');
+      }).catch(() => {});
+      $('gvSave').addEventListener('click', async () => {
+        const min = ($('gvMin').value || '').trim();
+        const max = ($('gvMax').value || '').trim();
+        try {
+          const d = await api('/api/author/game-version', { method: 'POST', body: { min, max } });
+          toast('版本控制已保存：最低 ' + (d.min || '不限') + ' ／ 最高 ' + (d.max || '不限'), 'ok');
+          renderProfile();
+        } catch (err) {
+          toast(err.message || '保存失败', 'bad');
+        }
       });
     }
 
