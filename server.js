@@ -412,6 +412,43 @@ function startGameSession(user) {
  * - 旧 token（legacy）：第一次用于游戏接口时自动登记为 legacy 会话，同样参与单登录；
  *   若当前会话已超时，允许旧 token 重新接管；若当前有其它活跃会话 → conflict。
  */
+/* ================= 游戏版本控制（作者可配置） ================= */
+/* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
+ * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
+const GAME_VERSION_DEFAULT = '0.4.2';
+function gameVersionSettings() {
+  if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
+  if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
+  if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
+  return { min: db.settings.gameVersionMin, max: db.settings.gameVersionMax };
+}
+function normalizeGameVersion(v) {
+  let s = String(v == null ? '' : v).trim();
+  s = s.replace(/^v/i, '').replace(/[^0-9.]/g, '');
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(s);
+  return m ? (Number(m[1]) + '.' + Number(m[2]) + '.' + Number(m[3])) : '';
+}
+function cmpGameVersion(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0) ? -1 : 1;
+  }
+  return 0;
+}
+/* 返回 { ok, min, max, version }；version 为空/非法或越界都算不允许。 */
+function checkGameVersion(version) {
+  const { min, max } = gameVersionSettings();
+  const v = normalizeGameVersion(version);
+  if (!v) return { ok: false, min, max, version: v, reason: 'missing' };
+  if (min && cmpGameVersion(v, min) < 0) return { ok: false, min, max, version: v, reason: 'too_low' };
+  if (max && cmpGameVersion(v, max) > 0) return { ok: false, min, max, version: v, reason: 'too_high' };
+  return { ok: true, min, max, version: v, reason: '' };
+}
+function gameVersionBlockMessage() {
+  return '版本过低或者不支持，请提升游戏版本';
+}
+
 function resolveGameSession(user, parsed, token) {
   ensureGameSessions();
   const now = Date.now();
@@ -420,9 +457,8 @@ function resolveGameSession(user, parsed, token) {
     if (!rec || rec.sid !== parsed.sid) {
       return { ok: false, status: 403, body: { error: '此账号已被其他人登陆', code: 'session_conflict', session: true } };
     }
-    if (!sessionIsFresh(rec, now)) {
-      return { ok: false, status: 401, body: { error: '登录已过期，请重新登录', code: 'session_expired' } };
-    }
+    // 同一个会话 token（sid 一致 = 没有被其它登录顶掉）：大退/长时间无心跳导致会话超时后，
+    // 允许直接用原 token 续上，不再要求重新登录（旧版 2 段 token 本来就这样续）。
     rec.lastSeen = now;
     saveGameSessionsThrottled();
     return { ok: true, rec };
@@ -2360,10 +2396,18 @@ app.post('/api/game/login/new', (req, res) => {
   if (!Array.isArray(db.gameLogins)) db.gameLogins = [];
   const now = Date.now();
   db.gameLogins = db.gameLogins.filter(g => now - g.createdAt < 30 * 60 * 1000);
+  const b = req.body || {};
+  const version = normalizeGameVersion(b.version);
+  const vc = checkGameVersion(version);
+  if (!vc.ok) {
+    // 版本不在作者设定的区间内：不生成登录码，游戏端据此提示“版本过低或者不支持”。
+    return res.json({ code: '', versionBlocked: true, reason: vc.reason, min: vc.min, max: vc.max,
+      error: gameVersionBlockMessage(), message: gameVersionBlockMessage() });
+  }
   const code = String(crypto.randomInt(100000, 1000000));
-  db.gameLogins.push({ code, status: 'pending', createdAt: now });
+  db.gameLogins.push({ code, status: 'pending', createdAt: now, version });
   saveDB();
-  res.json({ code });
+  res.json({ code, version });
 });
 
 function rejectGameLogin(g, codeName, message) {
@@ -2380,6 +2424,12 @@ app.post('/api/game/login/approve', authAllowBanned, (req, res) => {
   const g = db.gameLogins.find(x => x.code === code);
   if (!g || Date.now() - g.createdAt > 30 * 60 * 1000) {
     return res.status(404).json({ error: '登录码无效或已过期' });
+  }
+  // 作者在网页端设置了游戏版本区间：版本不符的登录码不能授权（网页与游戏都会提示）。
+  const vcApprove = checkGameVersion(g.version);
+  if (!vcApprove.ok) {
+    rejectGameLogin(g, 'version', gameVersionBlockMessage());
+    return res.status(403).json({ error: gameVersionBlockMessage(), message: gameVersionBlockMessage(), code: 'version' });
   }
   if (g.status === 'approved') {
     // 同一个登录码：只有原账号可重试（例如上次授权后游戏没来得及取 token 且会话已超时）；
@@ -2462,8 +2512,9 @@ app.get('/api/game/session/status', gameAuth, (req, res) => {
   });
 });
 
-/* 击杀上报：每次击杀 +0.1 KD、+1 简分、kills+1。仅联机时由 NovaSync 调用。 */
+/* 击杀上报：每次击杀 +0.1 KD、kills+1（不改简分）。单人/联机由 NovaSync 调用。 */
 const killRate = new Map(); // userId -> [{t, n}]，内存防刷
+const killAcks = new Map(); // userId -> [rid]，击杀上报幂等（防重复结算）
 app.post('/api/game/stats/kill', gameAuth, (req, res) => {
   const now = Date.now();
   const b = req.body || {};
@@ -2482,11 +2533,27 @@ app.post('/api/game/stats/kill', gameAuth, (req, res) => {
 
   const u = req.user;
   const st = normalizeStats(u.stats);
+  // 幂等：同一批击杀带同一个 rid 重复到达（超时重发/代理重试）只结算一次，避免简分乱涨。
+  const rid = String(b.rid || '').slice(0, 64);
+  const acked = killAcks.get(uid) || [];
+  if (rid && acked.includes(rid)) {
+    ensurePoints(u);
+    return res.json({
+      ok: true, duplicate: true, addedKills: 0, kills: st.kills, deaths: st.deaths,
+      kd: st.kd, points: u.points, playtime: st.playtime, stats: st
+    });
+  }
+  if (rid) {
+    acked.push(rid);
+    if (acked.length > 96) acked.splice(0, acked.length - 96);
+    killAcks.set(uid, acked);
+    if (killAcks.size > 5000) killAcks.clear();
+  }
   st.kills += count;
   st.kd = Math.round((st.kd + 0.1 * count) * 100) / 100;
   u.stats = st;
   ensurePoints(u);
-  u.points += count;
+  // 第二十二轮：击杀只结算 KD(+0.1/杀) 与击杀数，不再改动简分（简分只来自每日打卡与作者调整）。
   saveDB();
   res.json({
     ok: true, addedKills: count, kills: st.kills, deaths: st.deaths,
@@ -2530,6 +2597,29 @@ app.post('/api/game/session/logout', gameAuth, (req, res) => {
   delete db.gameSessions[req.user.id];
   saveDB();
   res.json({ ok: true });
+});
+
+/* ================= 作者：游戏版本控制 ================= */
+app.get('/api/author/game-version', auth, (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以查看游戏版本控制' });
+  const v = gameVersionSettings();
+  res.json({ ok: true, min: v.min, max: v.max, current: GAME_VERSION_DEFAULT });
+});
+app.post('/api/author/game-version', auth, (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以修改游戏版本控制' });
+  const b = req.body || {};
+  const minRaw = String(b.min == null ? '' : b.min).trim();
+  const maxRaw = String(b.max == null ? '' : b.max).trim();
+  const min = minRaw === '' ? '' : normalizeGameVersion(minRaw);
+  const max = maxRaw === '' ? '' : normalizeGameVersion(maxRaw);
+  if (minRaw !== '' && min === '') return res.status(400).json({ error: '最低版本格式应为 x.y.z，例如 0.4.2' });
+  if (maxRaw !== '' && max === '') return res.status(400).json({ error: '最高版本格式应为 x.y.z，例如 0.4.2' });
+  if (min && max && cmpGameVersion(min, max) > 0) return res.status(400).json({ error: '最低版本不能高于最高版本' });
+  if (!db.settings || typeof db.settings !== 'object') db.settings = {};
+  db.settings.gameVersionMin = min;
+  db.settings.gameVersionMax = max;
+  saveDB();
+  res.json({ ok: true, min, max });
 });
 
 /* ================= 兜底（修复后顺序） ================= */
@@ -2576,6 +2666,8 @@ app.use((err, req, res, next) => {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.chatCooldown !== 'number') db.settings.chatCooldown = 3;
   if (typeof db.settings.msgMaxLen !== 'number' || !(db.settings.msgMaxLen > 0)) db.settings.msgMaxLen = 60;
+  if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
+  if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   let statsMigrated = false;
   db.users.forEach(u => {
     if (!Array.isArray(u.friends)) u.friends = [];
