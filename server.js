@@ -304,6 +304,8 @@ function meView(u) {
     warnings: (u.warnings || []).slice().sort((a, b) => b.time - a.time).slice(0, 20),
     reputation: repOf(u),
     points: typeof u.points === 'number' ? u.points : 0,
+    title: titleOf(u),
+    equippedTitle: u.equippedTitle || '',
     streakDays: (u.streak && u.streak.days) || 0,
     checkedToday: !!(u.streak && u.streak.last === dateCN(Date.now())),
     createdAt: u.createdAt || 0
@@ -323,7 +325,8 @@ function publicView(u) {
     tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
     hidden: false, stats, kd: kdOf(stats),
     reputation: repOf(u),
-    points: typeof u.points === 'number' ? u.points : 0
+    points: typeof u.points === 'number' ? u.points : 0,
+    title: titleOf(u)
   };
 }
 
@@ -401,7 +404,17 @@ function startGameSession(user) {
   ensureGameSessions();
   const now = Date.now();
   const sid = crypto.randomBytes(16).toString('hex');
-  db.gameSessions[user.id] = { sid, legacy: false, createdAt: now, lastSeen: now, playAt: 0 };
+  // 顶号：记下上一会话是否正在对局中，新登录设备据此弹出「是否重连对局」/「对局已结束」。
+  const prev = db.gameSessions[user.id];
+  let prevMatch = null;
+  if (prev && prev.match && prev.matchAt) {
+    const fresh = (now - Number(prev.matchAt) <= 60000);
+    prevMatch = fresh
+      ? { ended: false, host: String(prev.match.host || ''), port: Number(prev.match.port) || 0,
+          code: String(prev.match.code || ''), mode: String(prev.match.mode || '') }
+      : { ended: true };
+  }
+  db.gameSessions[user.id] = { sid, legacy: false, createdAt: now, lastSeen: now, playAt: 0, prevMatch };
   saveDB();
   return sid;
 }
@@ -412,14 +425,71 @@ function startGameSession(user) {
  * - 旧 token（legacy）：第一次用于游戏接口时自动登记为 legacy 会话，同样参与单登录；
  *   若当前会话已超时，允许旧 token 重新接管；若当前有其它活跃会话 → conflict。
  */
+/* ================= 商城 / 背包（称号兑换） ================= */
+const SHOP_KINDS = ['title', 'weapon', 'knife'];
+const SHOP_KIND_NAMES = { title: '称号兑换', weapon: '枪械兑换', knife: '刀具兑换' };
+function shopSettings() {
+  if (!db.settings || typeof db.settings !== 'object') db.settings = {};
+  if (typeof db.settings.shopOpen !== 'boolean') db.settings.shopOpen = true;
+  if (!db.settings.shopCategories || typeof db.settings.shopCategories !== 'object') {
+    db.settings.shopCategories = { title: true, weapon: false, knife: false };
+  }
+  for (const k of SHOP_KINDS) {
+    if (typeof db.settings.shopCategories[k] !== 'boolean') db.settings.shopCategories[k] = (k === 'title');
+  }
+  return db.settings;
+}
+function ensureShop() {
+  shopSettings();
+  if (!Array.isArray(db.shopItems)) db.shopItems = [];
+  if (!db.shopSeeded && db.shopItems.length === 0) {
+    db.shopSeeded = true;
+    const t = Date.now();
+    db.shopItems.push(
+      { id: 'title_beta', kind: 'title', name: '内测玩家', color: '#a855f7', price: 5, listed: true, createdAt: t },
+      { id: 'title_checkin', kind: 'title', name: '签到达人', color: '#ffd479', price: 10, listed: true, createdAt: t },
+      { id: 'title_rich', kind: 'title', name: '简分富豪', color: '#ff4d4f', price: 100, listed: true, createdAt: t }
+    );
+    saveDB();
+  }
+  for (const u of db.users) {
+    if (!Array.isArray(u.inventory)) u.inventory = [];
+    if (typeof u.equippedTitle !== 'string') u.equippedTitle = '';
+  }
+}
+function findShopItem(id) { return (db.shopItems || []).find(x => x.id === id) || null; }
+function ownsShopItem(u, id) { return !!(u && Array.isArray(u.inventory) && u.inventory.some(e => e && e.itemId === id)); }
+function titleOf(u) {
+  if (!u || !u.equippedTitle) return null;
+  const it = findShopItem(u.equippedTitle);
+  return it ? { id: it.id, name: it.name, color: it.color || '#ffd479' } : null;
+}
+function shopItemView(it, u) {
+  return {
+    id: it.id, kind: it.kind, name: it.name, color: it.color || '', price: it.price,
+    listed: !!it.listed, owned: ownsShopItem(u, it.id), equipped: u && u.equippedTitle === it.id
+  };
+}
+function fmtDateCN(ts) {
+  const d = new Date(ts + 8 * 3600 * 1000);
+  return d.toISOString().slice(0, 10);
+}
+
 /* ================= 游戏版本控制（作者可配置） ================= */
 /* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
  * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
-const GAME_VERSION_DEFAULT = '0.4.2';
+const GAME_VERSION_DEFAULT = '0.4.4';
 function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
+  // 自动默认区间随游戏版本走：旧版自动写入的 0.4.2~0.4.2（或 0.4.3~0.4.3）升级到当前默认。
+  if (db.settings.gameVersionMin === db.settings.gameVersionMax
+      && ['0.4.2', '0.4.3'].includes(db.settings.gameVersionMin)
+      && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
+    db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
+    db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
+  }
   return { min: db.settings.gameVersionMin, max: db.settings.gameVersionMax };
 }
 function normalizeGameVersion(v) {
@@ -2463,6 +2533,17 @@ app.post('/api/game/login/approve', authAllowBanned, (req, res) => {
   res.json({ ok: true, nickname: req.user.nickname, sessionId: sid, muted: !!req.user.muted });
 });
 
+/* 网页端确认登录时点「拒绝」：把登录码标为 rejected，游戏端据此提示被拒绝。 */
+app.post('/api/game/login/reject', auth, (req, res) => {
+  const code = String((req.body || {}).code || '');
+  const g = (db.gameLogins || []).find(x => x.code === code);
+  if (!g) return res.status(404).json({ error: '登录码无效' });
+  if (g.status === 'pending') {
+    rejectGameLogin(g, 'denied', '网页端已拒绝本次登录');
+  }
+  res.json({ ok: true });
+});
+
 app.get('/api/game/login/poll', (req, res) => {
   const code = String(req.query.code || '');
   const g = (db.gameLogins || []).find(x => x.code === code);
@@ -2485,8 +2566,11 @@ app.get('/api/game/login/poll', (req, res) => {
     }
     // 游戏端正在轮询取 token，视为在线活动，刷新会话时间
     rec.lastSeen = Date.now();
+    const prevMatch = rec.prevMatch || null;
+    if (prevMatch) { rec.prevMatch = null; saveDB(); }
     saveGameSessionsThrottled();
-    return res.json({ status: 'approved', token: g.token, sessionId: g.sessionId, nickname: user.nickname, muted: !!user.muted });
+    return res.json({ status: 'approved', token: g.token, sessionId: g.sessionId, nickname: user.nickname,
+      muted: !!user.muted, title: titleOf(user), prevMatch });
   }
   return res.json({ status: 'pending' });
 });
@@ -2507,7 +2591,7 @@ app.get('/api/game/session/status', gameAuth, (req, res) => {
     user: {
       id: u.id, nickname: u.nickname, avatar: u.avatar || '🎮', isAdmin: !!u.isAdmin,
       muted: !!u.muted, banned: false, points: typeof u.points === 'number' ? u.points : 0,
-      kd: st.kd, stats: st
+      kd: st.kd, stats: st, title: titleOf(u)
     }
   });
 });
@@ -2576,8 +2660,19 @@ app.post('/api/game/stats/heartbeat', gameAuth, (req, res) => {
       if (gap <= 30000) added = Math.min(gap, 15000) / 1000;
     }
     sess.playAt = now;
+    // 局域网对局信息：顶号后新设备可据此「重连对局」。
+    const m = (req.body || {}).match;
+    if (m && typeof m === 'object') {
+      sess.match = {
+        host: String(m.host || '').slice(0, 64), port: Number(m.port) || 0,
+        code: String(m.code || '').slice(0, 16), mode: String(m.mode || '').slice(0, 24)
+      };
+      sess.matchAt = now;
+    }
   } else {
     sess.playAt = 0;
+    sess.match = null;
+    sess.matchAt = 0;
   }
   if (added > 0) {
     st.playtime = Math.round((st.playtime + added) * 100) / 100;
@@ -2620,6 +2715,120 @@ app.post('/api/author/game-version', auth, (req, res) => {
   db.settings.gameVersionMax = max;
   saveDB();
   res.json({ ok: true, min, max });
+});
+
+/* ================= 商城 / 背包 接口 ================= */
+app.get('/api/shop', auth, (req, res) => {
+  ensureShop(); ensurePoints(req.user);
+  const s = shopSettings();
+  const items = db.shopItems.filter(it => it.listed).map(it => shopItemView(it, req.user));
+  res.json({ ok: true, open: s.shopOpen, categories: s.shopCategories, items,
+    points: req.user.points, equipped: req.user.equippedTitle || '' });
+});
+
+app.post('/api/shop/buy', auth, (req, res) => {
+  ensureShop(); ensurePoints(req.user);
+  const s = shopSettings();
+  if (!s.shopOpen) return res.status(403).json({ error: '商城暂未开放' });
+  const id = String((req.body || {}).itemId || '');
+  const it = findShopItem(id);
+  if (!it || !it.listed) return res.status(404).json({ error: '商品不存在或已下架' });
+  if (!s.shopCategories[it.kind]) return res.status(403).json({ error: '该类别暂未开放兑换' });
+  if (ownsShopItem(req.user, id)) return res.status(400).json({ error: '该商品每个账号只能兑换一次' });
+  if ((req.user.points || 0) < it.price) return res.status(400).json({ error: '简分不足，需要 ' + it.price + ' 简分' });
+  req.user.points = (req.user.points || 0) - it.price;
+  const at = Date.now();
+  req.user.inventory.push({ itemId: it.id, at });
+  saveDB();
+  res.json({ ok: true, points: req.user.points, acquiredAt: at, item: shopItemView(it, req.user) });
+});
+
+app.post('/api/shop/equip', auth, (req, res) => {
+  ensureShop();
+  const id = String((req.body || {}).itemId || '');
+  if (id === '') { req.user.equippedTitle = ''; saveDB(); return res.json({ ok: true, equipped: '' }); }
+  const it = findShopItem(id);
+  if (!it || it.kind !== 'title' || !ownsShopItem(req.user, id)) return res.status(400).json({ error: '未拥有该称号' });
+  req.user.equippedTitle = id;
+  saveDB();
+  res.json({ ok: true, equipped: id });
+});
+
+app.get('/api/inventory', auth, (req, res) => {
+  ensureShop(); ensurePoints(req.user);
+  const list = (req.user.inventory || []).map(e => {
+    const it = findShopItem(e.itemId);
+    if (!it) return null;
+    return { id: it.id, kind: it.kind, name: it.name, color: it.color || '', price: it.price,
+      acquiredAt: e.at, acquiredDate: fmtDateCN(e.at), equipped: req.user.equippedTitle === it.id };
+  }).filter(Boolean).sort((a, b) => b.acquiredAt - a.acquiredAt);
+  res.json({ ok: true, items: list, equipped: req.user.equippedTitle || '', points: req.user.points });
+});
+
+/* 作者：商城控制（开关 / 分类 / 上架商品 / 改价） */
+app.get('/api/author/shop', auth, (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以管理商城' });
+  ensureShop();
+  const s = shopSettings();
+  res.json({ ok: true, open: s.shopOpen, categories: s.shopCategories, items: db.shopItems });
+});
+app.post('/api/author/shop/state', auth, (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以管理商城' });
+  ensureShop();
+  const b = req.body || {};
+  if (typeof b.open === 'boolean') db.settings.shopOpen = b.open;
+  if (b.categories && typeof b.categories === 'object') {
+    for (const k of SHOP_KINDS) if (typeof b.categories[k] === 'boolean') db.settings.shopCategories[k] = b.categories[k];
+  }
+  saveDB();
+  const s = shopSettings();
+  res.json({ ok: true, open: s.shopOpen, categories: s.shopCategories });
+});
+app.post('/api/author/shop/item', auth, (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以上架商品' });
+  ensureShop();
+  const b = req.body || {};
+  const kind = String(b.kind || 'title');
+  if (kind !== 'title') return res.status(400).json({ error: '目前仅支持称号制作和上架' });
+  const name = String(b.name || '').trim();
+  if (!name) return res.status(400).json({ error: '请填写称号名称' });
+  if (name.length > 12) return res.status(400).json({ error: '称号名称最多 12 个字' });
+  let color = String(b.color || '').trim();
+  if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) return res.status(400).json({ error: '颜色格式应为 #RRGGBB' });
+  if (!color) color = '#ffd479';
+  const price = Math.max(0, Math.min(1000000, Math.floor(Number(b.price) || 0)));
+  const id = String(b.id || '').trim();
+  if (id) {
+    const it = findShopItem(id);
+    if (!it) return res.status(404).json({ error: '商品不存在' });
+    it.name = name; it.color = color; it.price = price;
+    if (typeof b.listed === 'boolean') it.listed = b.listed;
+    saveDB();
+    return res.json({ ok: true, item: it });
+  }
+  const newId = 'title_' + crypto.randomBytes(4).toString('hex');
+  const item = { id: newId, kind: 'title', name, color, price, listed: b.listed !== false, createdAt: Date.now() };
+  db.shopItems.push(item);
+  saveDB();
+  res.json({ ok: true, item });
+});
+app.post('/api/author/shop/item/:id/listed', auth, (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以管理商品上架' });
+  ensureShop();
+  const it = findShopItem(req.params.id);
+  if (!it) return res.status(404).json({ error: '商品不存在' });
+  it.listed = !!(req.body || {}).listed;
+  saveDB();
+  res.json({ ok: true, item: it });
+});
+app.delete('/api/author/shop/item/:id', auth, (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以删除商品' });
+  ensureShop();
+  const before = db.shopItems.length;
+  db.shopItems = db.shopItems.filter(x => x.id !== req.params.id);
+  if (db.shopItems.length === before) return res.status(404).json({ error: '商品不存在' });
+  saveDB();
+  res.json({ ok: true });
 });
 
 /* ================= 兜底（修复后顺序） ================= */
@@ -2691,6 +2900,7 @@ app.use((err, req, res, next) => {
     ensurePoints(u);
   });
   if (statsMigrated) saveDB();
+  ensureShop();
   ensureAdmin();
   app.listen(PORT, () => {
   console.log('');
