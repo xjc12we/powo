@@ -294,7 +294,7 @@ function meView(u) {
     tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
     hidden: !!u.hidden,
     banned: !!u.banned,
-    muted: !!u.muted,
+    muted: isUserMuted(u),
     banReason: u.banReason || '',
     stats,
     kd: kdOf(stats),
@@ -478,19 +478,28 @@ function fmtDateCN(ts) {
 /* ================= 游戏版本控制（作者可配置） ================= */
 /* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
  * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
-const GAME_VERSION_DEFAULT = '0.5.0.2';
+const GAME_VERSION_DEFAULT = '0.5.1.2';
 function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   // 自动默认区间随游戏版本走：旧版自动写入的 0.4.2~0.4.2（或 0.4.3~0.4.3）升级到当前默认。
   if (db.settings.gameVersionMin === db.settings.gameVersionMax
-      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1'].includes(db.settings.gameVersionMin)
+      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2'].includes(db.settings.gameVersionMin)
       && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
     db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   }
   return { min: db.settings.gameVersionMin, max: db.settings.gameVersionMax };
+}
+/* 第三十二轮：禁言判断（支持房间临时禁言到期自动解除）。 */
+function isUserMuted(u) {
+  if (!u) return false;
+  if (u.mutedByRoom && Number(u.mutedByRoom.until || 0) > 0 && Date.now() > Number(u.mutedByRoom.until)) {
+    u.mutedByRoom = null;
+    u.muted = false;
+  }
+  return !!u.muted;
 }
 function normalizeGameVersion(v) {
   let s = String(v == null ? '' : v).trim();
@@ -1256,7 +1265,7 @@ app.get('/api/chat/global', auth, (req, res) => {
 app.post('/api/chat/global', auth, (req, res) => {
   if (repOf(req.user) <= 5) return res.status(403).json({ error: '信誉分过低，无法在世界聊天发言', reputation: repOf(req.user) });
   if (chatCooldownBlocked(req, res)) return;
-  if (req.user.muted) return res.status(403).json({ error: '你已被禁言，无法发言' });
+  if (isUserMuted(req.user)) return res.status(403).json({ error: '你已被禁言，无法发言' });
   const text = String((req.body || {}).text || '').trim();
   if (!text) return res.status(400).json({ error: '内容不能为空' });
   const maxLen = globalMsgMaxLen();
@@ -1318,7 +1327,7 @@ app.post('/api/chat/dm/:id', auth, (req, res) => {
   if ((me.blocked || []).includes(other.id) || (other.blocked || []).includes(me.id)) {
     return res.status(403).json({ error: '你们之间已拉黑，无法私聊' });
   }
-  if (me.muted) return res.status(403).json({ error: '你已被禁言，无法发言' });
+  if (isUserMuted(me)) return res.status(403).json({ error: '你已被禁言，无法发言' });
   const text = String((req.body || {}).text || '').trim();
   if (!text) return res.status(400).json({ error: '内容不能为空' });
   const maxLen = globalMsgMaxLen();
@@ -1708,7 +1717,7 @@ app.get('/api/groups/:id/messages', auth, (req, res) => {
 app.post('/api/groups/:id/messages', auth, (req, res) => {
   if (repOf(req.user) <= 3) return res.status(403).json({ error: '信誉分过低，无法在群聊发送信息', reputation: repOf(req.user) });
   if (chatCooldownBlocked(req, res)) return;
-  if (req.user.muted) return res.status(403).json({ error: '你已被禁言，无法发言', muted: true, code: 'muted' });
+  if (isUserMuted(req.user)) return res.status(403).json({ error: '你已被禁言，无法发言', muted: true, code: 'muted' });
   const g = db.groups.find(x => x.id === req.params.id);
   if (!g) return res.status(404).json({ error: '群聊不存在' });
   if (!(g.members || []).includes(req.user.id)) return res.status(403).json({ error: '你不在该群' });
@@ -2233,7 +2242,7 @@ function adminUserLite(u) {
     account: u.account, email: u.email,
     isAdmin: !!u.isAdmin,
     tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
-    hidden: !!u.hidden, banned: !!u.banned, muted: !!u.muted,
+    hidden: !!u.hidden, banned: !!u.banned, muted: isUserMuted(u),
     reputation: repOf(u), points: typeof u.points === 'number' ? u.points : 0,
     warningsCount: (u.warnings || []).length,
     createdAt: u.createdAt || 0
@@ -2628,6 +2637,223 @@ app.delete('/api/game/settings/:id', auth, (req, res) => {
   res.json({ ok: true });
 });
 
+/* ================= 第三十二轮：房间（网页端联机 / 局域网房主同步） ================= */
+function ensureRooms() {
+  if (!db.gameRooms || typeof db.gameRooms !== 'object' || Array.isArray(db.gameRooms)) db.gameRooms = {};
+  return db.gameRooms;
+}
+function pruneRooms() {
+  const rooms = ensureRooms();
+  const now = Date.now();
+  for (const code of Object.keys(rooms)) {
+    const r = rooms[code];
+    if (!r || now - Number(r.updatedAt || 0) > 60000) delete rooms[code];
+  }
+}
+function roomView(r, includeSecret) {
+  return {
+    code: r.code, name: r.name || '房间', hasPassword: !!r.password,
+    password: includeSecret ? (r.password || '') : '',
+    hostId: r.hostId || '', hostName: r.hostName || '',
+    hostAddr: r.hostAddr || '', hostPort: Number(r.hostPort) || 0,
+    maxPlayers: Number(r.maxPlayers) || 4, map: r.map || '', mode: r.mode || '',
+    coop: !!r.coop, rule: r.rule || '', lives: Number(r.lives) || 0,
+    spectate: !!r.spectate, spectateEnemy: !!r.spectateEnemy,
+    state: r.state || 'lobby',
+    players: (Array.isArray(r.players) ? r.players : []).map(p => ({
+      id: String(p.id || ''), name: String(p.name || '玩家'), team: String(p.team || 'A'), isHost: !!p.isHost
+    })),
+    createdAt: Number(r.createdAt) || 0, updatedAt: Number(r.updatedAt) || 0,
+  };
+}
+/* 房主创建房间：注册到网页端（6 位房间码）。 */
+app.post('/api/game/rooms', auth, (req, res) => {
+  const b = req.body || {};
+  const code = String(b.code || '').trim();
+  if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: '房间码需为 6 位数字' });
+  const rooms = ensureRooms();
+  pruneRooms();
+  const old = rooms[code];
+  if (old && old.hostId && old.hostId !== req.user.id) return res.status(409).json({ error: '房间码已被占用，请重新创建' });
+  const now = Date.now();
+  const rawName = String(b.name || '').trim().slice(0, 24);
+  rooms[code] = {
+    code, name: rawName || ((req.user.nickname || '玩家') + '的房间'),
+    password: String(b.password || '').slice(0, 24),
+    hostId: req.user.id, hostName: req.user.nickname || '房主',
+    hostAddr: String(b.hostAddr || '').slice(0, 64), hostPort: Number(b.hostPort) || 0,
+    maxPlayers: Math.max(2, Math.min(6, Number(b.maxPlayers) || 4)),
+    map: String(b.map || '').slice(0, 24), mode: String(b.mode || '').slice(0, 24),
+    coop: !!b.coop, rule: String(b.rule || '').slice(0, 12), lives: Number(b.lives) || 0,
+    spectate: b.spectate !== false, spectateEnemy: !!b.spectateEnemy,
+    state: 'lobby',
+    players: [{ id: req.user.id, name: req.user.nickname || '房主', team: 'A', isHost: true, joinedAt: now }],
+    kicks: [], kickAckAt: 0, createdAt: now, updatedAt: now,
+  };
+  saveDB();
+  res.json({ ok: true, room: roomView(rooms[code], true) });
+});
+/* 房主定时同步成员/状态；返回网页端待处理的踢人指令与最新房间信息。 */
+app.post('/api/game/rooms/:code/sync', auth, (req, res) => {
+  const rooms = ensureRooms();
+  pruneRooms();
+  const r = rooms[String(req.params.code || '')];
+  if (!r) return res.status(404).json({ error: '房间不存在或已关闭' });
+  if (r.hostId !== req.user.id) return res.status(403).json({ error: '只有房主可以同步房间' });
+  const b = req.body || {};
+  const now = Date.now();
+  if (Array.isArray(b.players)) {
+    const known = new Map((r.players || []).map(p => [String(p.id || ''), p]));
+    const seen = new Set();
+    const out = [];
+    for (const p of b.players) {
+      if (!p || typeof p !== 'object') continue;
+      const id = String(p.id || '');
+      if (id && seen.has(id)) continue;
+      if (id) seen.add(id);
+      const prev = id ? known.get(id) : null;
+      out.push({ id, name: String(p.name || (prev && prev.name) || '玩家').slice(0, 24), team: String(p.team || (prev && prev.team) || 'A').slice(0, 2), isHost: !!p.isHost, joinedAt: (prev && prev.joinedAt) || now });
+    }
+    for (const [id, p] of known) {
+      if (!id || seen.has(id)) continue;
+      if (p.isHost) continue;
+      if (now - Number(p.joinedAt || 0) < 15000) out.push(p);
+    }
+    r.players = out;
+  }
+  if (b.hostAddr) r.hostAddr = String(b.hostAddr).slice(0, 64);
+  if (Number(b.hostPort) > 0) r.hostPort = Number(b.hostPort);
+  if (b.state === 'lobby' || b.state === 'playing') r.state = b.state;
+  const ack = Number(b.kickAck) || 0;
+  if (ack > (r.kickAckAt || 0)) r.kickAckAt = ack;
+  r.updatedAt = now;
+  saveDB();
+  res.json({ ok: true, room: roomView(r, true), kicks: (Array.isArray(r.kicks) ? r.kicks : []).filter(k => Number(k.at) > ack) });
+});
+/* 房主关闭/离开房间。 */
+app.post('/api/game/rooms/:code/close', auth, (req, res) => {
+  const rooms = ensureRooms();
+  const r = rooms[String(req.params.code || '')];
+  if (!r) return res.json({ ok: true });
+  if (r.hostId !== req.user.id) return res.status(403).json({ error: '只有房主可以关闭房间' });
+  delete rooms[String(req.params.code || '')];
+  saveDB();
+  res.json({ ok: true });
+});
+/* 我的房间：已创建的（含房间密码）+ 已加入的。 */
+app.get('/api/game/rooms/mine', auth, (req, res) => {
+  pruneRooms();
+  const rooms = ensureRooms();
+  const uid = req.user.id;
+  const created = [], joined = [];
+  for (const code of Object.keys(rooms)) {
+    const r = rooms[code];
+    if (r.hostId === uid) created.push(roomView(r, true));
+    else if ((r.players || []).some(p => String(p.id) === uid)) joined.push(roomView(r, false));
+  }
+  created.sort((a, b) => b.updatedAt - a.updatedAt);
+  joined.sort((a, b) => b.updatedAt - a.updatedAt);
+  res.json({ ok: true, created, joined });
+});
+/* 按房间码查找（网页端联机加入前）。 */
+app.get('/api/game/rooms/:code', auth, (req, res) => {
+  pruneRooms();
+  const r = ensureRooms()[String(req.params.code || '')];
+  if (!r) return res.status(404).json({ error: '房间不存在或已关闭' });
+  res.json({ ok: true, room: roomView(r, false) });
+});
+/* 加入房间（校验密码，成功返回房主地址/端口）。 */
+app.post('/api/game/rooms/:code/join', auth, (req, res) => {
+  pruneRooms();
+  const rooms = ensureRooms();
+  const r = rooms[String(req.params.code || '')];
+  if (!r) return res.status(404).json({ error: '房间不存在或已关闭' });
+  const pwd = String((req.body || {}).password || '');
+  if (r.password && pwd !== r.password) return res.status(403).json({ error: '房间密码错误', code: 'bad_password' });
+  if (r.hostId !== req.user.id) {
+    const players = Array.isArray(r.players) ? r.players : (r.players = []);
+    const me = players.find(p => String(p.id) === req.user.id);
+    if (me) { me.joinedAt = Date.now(); me.name = req.user.nickname || me.name; }
+    else players.push({ id: req.user.id, name: req.user.nickname || '玩家', team: '', isHost: false, joinedAt: Date.now() });
+  }
+  r.updatedAt = Date.now();
+  saveDB();
+  res.json({ ok: true, room: roomView(r, true) });
+});
+/* 房主修改房间名称/密码。 */
+app.post('/api/game/rooms/:code/update', auth, (req, res) => {
+  pruneRooms();
+  const r = ensureRooms()[String(req.params.code || '')];
+  if (!r) return res.status(404).json({ error: '房间不存在或已关闭' });
+  if (r.hostId !== req.user.id) return res.status(403).json({ error: '只有房主可以修改房间' });
+  const b = req.body || {};
+  if (b.name !== undefined) {
+    const nm = String(b.name || '').trim().slice(0, 24);
+    if (!nm) return res.status(400).json({ error: '房间名称不能为空' });
+    r.name = nm;
+  }
+  if (b.password !== undefined) r.password = String(b.password || '').slice(0, 24);
+  r.updatedAt = Date.now();
+  saveDB();
+  res.json({ ok: true, room: roomView(r, true) });
+});
+/* 房主踢出成员（游戏端下次同步时执行踢人）。 */
+app.post('/api/game/rooms/:code/kick', auth, (req, res) => {
+  pruneRooms();
+  const r = ensureRooms()[String(req.params.code || '')];
+  if (!r) return res.status(404).json({ error: '房间不存在或已关闭' });
+  if (r.hostId !== req.user.id) return res.status(403).json({ error: '只有房主可以踢人' });
+  const uid = String((req.body || {}).userId || '');
+  if (!uid) return res.status(400).json({ error: '缺少玩家' });
+  if (uid === r.hostId) return res.status(400).json({ error: '不能踢出房主' });
+  const p = (r.players || []).find(x => String(x.id) === uid);
+  r.players = (r.players || []).filter(x => String(x.id) !== uid);
+  r.kicks = Array.isArray(r.kicks) ? r.kicks : [];
+  r.kicks.push({ id: uid, at: Date.now() });
+  if (r.kicks.length > 20) r.kicks = r.kicks.slice(-20);
+  r.updatedAt = Date.now();
+  saveDB();
+  res.json({ ok: true, name: p ? p.name : '' });
+});
+/* 房主禁言成员（临时 10 分钟，复用账号禁言状态）。 */
+app.post('/api/game/rooms/:code/mute', auth, (req, res) => {
+  pruneRooms();
+  const r = ensureRooms()[String(req.params.code || '')];
+  if (!r) return res.status(404).json({ error: '房间不存在或已关闭' });
+  if (r.hostId !== req.user.id) return res.status(403).json({ error: '只有房主可以禁言' });
+  const b = req.body || {};
+  const uid = String(b.userId || '');
+  const minutes = Math.max(1, Math.min(120, Number(b.minutes) || 10));
+  if (!uid) return res.status(400).json({ error: '缺少玩家' });
+  if (uid === r.hostId) return res.status(400).json({ error: '不能禁言房主' });
+  const target = (db.users || []).find(u => u.id === uid);
+  if (!target) return res.status(404).json({ error: '玩家不存在' });
+  target.muted = true;
+  target.mutedByRoom = { code: r.code, until: Date.now() + minutes * 60000 };
+  r.updatedAt = Date.now();
+  saveDB();
+  res.json({ ok: true, muted: true, minutes, until: target.mutedByRoom.until });
+});
+/* 举报房间成员。 */
+app.post('/api/game/rooms/:code/report', auth, (req, res) => {
+  pruneRooms();
+  const r = ensureRooms()[String(req.params.code || '')];
+  if (!r) return res.status(404).json({ error: '房间不存在或已关闭' });
+  const b = req.body || {};
+  const uid = String(b.userId || '');
+  if (!uid) return res.status(400).json({ error: '缺少玩家' });
+  const target = (db.users || []).find(u => u.id === uid);
+  if (!target) return res.status(404).json({ error: '玩家不存在' });
+  if (!Array.isArray(db.roomReports)) db.roomReports = [];
+  db.roomReports.push({
+    roomCode: r.code, roomName: r.name || '', by: req.user.id, byName: req.user.nickname || '',
+    target: uid, targetName: target.nickname || '', reason: String(b.reason || '').slice(0, 120), at: Date.now()
+  });
+  if (db.roomReports.length > 500) db.roomReports = db.roomReports.slice(-500);
+  saveDB();
+  res.json({ ok: true });
+});
+
 /* ================= 游戏端网页登录 ================= */
 app.post('/api/game/login/new', (req, res) => {
   if (!Array.isArray(db.gameLogins)) db.gameLogins = [];
@@ -2737,7 +2963,7 @@ app.post('/api/game/login/approve', authAllowBanned, (req, res) => {
   g.message = '';
   g.approvedAt = Date.now();
   saveDB();
-  res.json({ ok: true, nickname: req.user.nickname, sessionId: sid, muted: !!req.user.muted });
+  res.json({ ok: true, nickname: req.user.nickname, sessionId: sid, muted: isUserMuted(req.user) });
 });
 
 /* 网页端确认登录时点「拒绝」：把登录码标为 rejected，游戏端据此提示被拒绝。 */
@@ -2797,7 +3023,7 @@ app.get('/api/game/login/poll', (req, res) => {
     if (prevMatch) { rec.prevMatch = null; saveDB(); }
     saveGameSessionsThrottled();
     return res.json({ status: 'approved', token: g.token, sessionId: g.sessionId, nickname: user.nickname,
-      muted: !!user.muted, title: titleOf(user), prevMatch });
+      muted: isUserMuted(user), title: titleOf(user), prevMatch });
   }
   return res.json({ status: 'pending' });
 });
@@ -2810,7 +3036,7 @@ app.get('/api/game/session/status', gameAuth, (req, res) => {
   res.json({
     ok: true,
     serverTime: Date.now(),
-    muted: !!u.muted,
+    muted: isUserMuted(u),
     banned: false,
     banReason: '',
     sessionId: req.gameSession.sid,
@@ -2827,7 +3053,7 @@ app.get('/api/game/session/status', gameAuth, (req, res) => {
     })(),
     user: {
       id: u.id, nickname: u.nickname, avatar: u.avatar || '🎮', isAdmin: !!u.isAdmin,
-      muted: !!u.muted, banned: false, points: typeof u.points === 'number' ? u.points : 0,
+      muted: isUserMuted(u), banned: false, points: typeof u.points === 'number' ? u.points : 0,
       kd: st.kd, stats: st, title: titleOf(u)
     }
   });
