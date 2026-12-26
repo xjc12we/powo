@@ -2088,6 +2088,30 @@
       } catch (err) { toast(err.message, 'bad'); }
       return;
     }
+    const kde = e.target.closest('[data-kd]');
+    if (kde) {
+      const [mode, uid] = kde.dataset.kd.split(':');
+      let body;
+      if (mode === 'custom') {
+        const v = prompt('输入新的 KD 值（例如 1.25，直接设为该值）');
+        if (v === null) return;
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0) { toast('KD 数值无效', 'bad'); return; }
+        body = { value: n };
+      } else {
+        const d = Number(mode);
+        if (!Number.isFinite(d) || !d) { toast('数量无效', 'bad'); return; }
+        body = { delta: d };
+      }
+      try {
+        const d = await api('/api/admin/users/' + uid + '/kd', { method: 'POST', body });
+        toast('KD 已调整为 ' + d.kd, 'ok');
+        await refreshMe();
+        if (state.page === 'profile') renderProfile();
+        closeModal();
+      } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
     const up = e.target.closest('[data-repup]');
     if (up) {
       try { const d = await api('/api/admin/users/' + up.dataset.repup + '/reputation', { method: 'POST', body: { delta: 1 } }); toast('信誉分已调整为 ' + d.reputation, 'ok'); await refreshMe(); if (state.page === 'profile') renderProfile(); closeModal(); }
@@ -4119,7 +4143,19 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
           </div>` : ''}
           <div class="glass panel" style="padding:16px">
             <div class="row"><span>KD（每击杀 +0.1）</span><span style="font-weight:800">${v.kd}</span></div>
-            <div class="row"><span>击杀数</span><span>${v.stats.kills}</span></div>
+            ${(() => {
+              const me = state.me || {};
+              const isAuthor = me.email === '3546710072@qq.com';
+              const isSelf = me.id === v.id;
+              const canKd = !isSelf && (isAuthor || !v.isAdmin);
+              if (!canKd) return `<div class="hint" style="margin-top:6px;font-size:12px">${isSelf ? '不能管理自己的 KD' : '仅作者可管理管理员的 KD'}</div>`;
+              return `<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+                <button class="mini" data-kd="0.1:${v.id}">+0.1 KD</button>
+                <button class="mini red" data-kd="-0.1:${v.id}">-0.1 KD</button>
+                <button class="mini" data-kd="custom:${v.id}">自定义 KD</button>
+              </div>`;
+            })()}
+            <div class="row" style="margin-top:10px"><span>击杀数</span><span>${v.stats.kills}</span></div>
             <div class="row"><span>被击杀数</span><span>${v.stats.deaths}</span></div>
             <div class="row"><span>游玩时长</span><span>${fmtPlaytime(v.stats.playtime)}</span></div>
             <div class="row"><span>注册时间</span><span>${fmtDate(v.createdAt)}</span></div>
