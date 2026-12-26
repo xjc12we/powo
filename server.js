@@ -2322,6 +2322,32 @@ app.post('/api/admin/users/:id/reputation', auth, adminOnly, (req, res) => {
   res.json({ ok: true, reputation: next, isAdmin: !!target.isAdmin });
 });
 
+/* 账号管理：KD 自定义管理。
+ * 管理员（非作者）只能管理普通玩家的 KD；不能管理其他管理员、也不能管理自己。
+ * 作者可以管理管理员和普通玩家的 KD（不能管理自己）。 */
+app.post('/api/admin/users/:id/kd', auth, adminOnly, (req, res) => {
+  const target = db.users.find(u => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  const callerIsAuthor = isAuthorUser(req.user);
+  if (target.id === req.user.id) return res.status(403).json({ error: '不能管理自己的 KD' });
+  if (isAuthorUser(target) && !callerIsAuthor) return res.status(400).json({ error: '作者的 KD 不可被调整' });
+  if (!callerIsAuthor && target.isAdmin) {
+    return res.status(403).json({ error: '管理员不可管理其他管理员的 KD，仅作者可操作' });
+  }
+  const st = normalizeStats(target.stats);
+  const b = req.body || {};
+  let next = st.kd;
+  if (typeof b.value === 'number') next = b.value;
+  else if (typeof b.delta === 'number') next = st.kd + b.delta;
+  else return res.status(400).json({ error: '请提供 value（直接设为）或 delta（加减）' });
+  next = Math.max(0, Math.round(next * 100) / 100);
+  if (next > 100000) next = 100000;
+  st.kd = next;
+  target.stats = st;
+  saveDB();
+  res.json({ ok: true, kd: st.kd, stats: st, targetName: target.nickname });
+});
+
 app.delete('/api/admin/users/:id/warnings/:wid', auth, adminOnly, (req, res) => {
   const target = db.users.find(u => u.id === req.params.id);
   if (!target) return res.status(404).json({ error: '用户不存在' });
