@@ -408,7 +408,7 @@ function startGameSession(user) {
   const prev = db.gameSessions[user.id];
   let prevMatch = null;
   if (prev && prev.match && prev.matchAt) {
-    const fresh = (now - Number(prev.matchAt) <= 60000);
+    const fresh = (now - Number(prev.matchAt) <= 600000);
     prevMatch = fresh
       ? { ended: false, host: String(prev.match.host || ''), port: Number(prev.match.port) || 0,
           code: String(prev.match.code || ''), mode: String(prev.match.mode || '') }
@@ -478,14 +478,14 @@ function fmtDateCN(ts) {
 /* ================= 游戏版本控制（作者可配置） ================= */
 /* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
  * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
-const GAME_VERSION_DEFAULT = '0.4.7';
+const GAME_VERSION_DEFAULT = '0.4.8';
 function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   // 自动默认区间随游戏版本走：旧版自动写入的 0.4.2~0.4.2（或 0.4.3~0.4.3）升级到当前默认。
   if (db.settings.gameVersionMin === db.settings.gameVersionMax
-      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6'].includes(db.settings.gameVersionMin)
+      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7'].includes(db.settings.gameVersionMin)
       && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
     db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
@@ -1094,6 +1094,12 @@ app.delete('/api/announcements/:id', auth, adminOnly, (req, res) => {
 });
 
 /* 全服排行榜 */
+/* 临时/轻量连通性探测：游戏端左下角信号质量用（不读数据库）。 */
+app.get('/api/ping', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true, t: Date.now() });
+});
+
 app.get('/api/leaderboard', auth, (req, res) => {
   const sort = String(req.query.sort || 'kd');
   const limit = Math.min(Number(req.query.limit) || 50, 100);
@@ -2488,6 +2494,73 @@ app.post('/api/author/points/requests/:id', auth, (req, res) => {
   res.json({ ok: true, status: r.status });
 });
 
+/* ================= 自定义键位跨版本保存（第二十八轮） ================= */
+function ensureKeyLayouts(u) {
+  if (!Array.isArray(u.keyLayouts)) u.keyLayouts = [];
+  return u.keyLayouts;
+}
+function keyLayoutView(r) {
+  return { id: r.id, name: r.name || '自定义键位', savedAt: r.savedAt || 0, source: r.source || 'game', data: r.data || {} };
+}
+/* 游戏端读取自己账号的键位（active = 应用的那份）。 */
+app.get('/api/game/keylayout', auth, (req, res) => {
+  const list = ensureKeyLayouts(req.user);
+  const activeId = String(req.user.keyLayoutActive || '');
+  const active = list.find(r => r.id === activeId) || null;
+  res.json({ ok: true, list: list.map(keyLayoutView), activeId: active ? active.id : '', active: active ? keyLayoutView(active) : null });
+});
+/* 游戏端保存键位后自动上传：更新账号的「游戏端键位」记录。 */
+app.post('/api/game/keylayout', auth, (req, res) => {
+  const list = ensureKeyLayouts(req.user);
+  const b = req.body || {};
+  const data = b.layout && typeof b.layout === 'object' ? b.layout : null;
+  if (!data) return res.status(400).json({ error: '键位数据无效' });
+  const json = JSON.stringify(data);
+  if (json.length > 200000) return res.status(413).json({ error: '键位数据过大' });
+  const now = Date.now();
+  let rec = list.find(r => r.id === 'game');
+  if (!rec) {
+    rec = { id: 'game', name: '游戏端键位', source: 'game', savedAt: now, data };
+    list.push(rec);
+  } else {
+    rec.savedAt = now;
+    rec.data = data;
+  }
+  req.user.keyLayoutActive = 'game';
+  saveDB();
+  res.json({ ok: true, id: rec.id, savedAt: rec.savedAt });
+});
+/* 网页端管理：只允许管理自己的键位（auth 已限定 req.user）。 */
+app.post('/api/game/keylayout/:id/active', auth, (req, res) => {
+  const list = ensureKeyLayouts(req.user);
+  const rec = list.find(r => r.id === req.params.id);
+  if (!rec) return res.status(404).json({ error: '键位不存在' });
+  req.user.keyLayoutActive = rec.id;
+  // 刷新 savedAt：游戏端据「savedAt > 本机已应用时间」判断需要重新应用这份键位。
+  rec.savedAt = Date.now();
+  saveDB();
+  res.json({ ok: true, activeId: rec.id });
+});
+app.post('/api/game/keylayout/:id/rename', auth, (req, res) => {
+  const list = ensureKeyLayouts(req.user);
+  const rec = list.find(r => r.id === req.params.id);
+  if (!rec) return res.status(404).json({ error: '键位不存在' });
+  const name = String((req.body || {}).name || '').trim();
+  if (!name || name.length > 24) return res.status(400).json({ error: '名称需 1-24 个字' });
+  rec.name = name;
+  saveDB();
+  res.json({ ok: true, name: rec.name });
+});
+app.delete('/api/game/keylayout/:id', auth, (req, res) => {
+  const list = ensureKeyLayouts(req.user);
+  const i = list.findIndex(r => r.id === req.params.id);
+  if (i < 0) return res.status(404).json({ error: '键位不存在' });
+  list.splice(i, 1);
+  if (req.user.keyLayoutActive === req.params.id) req.user.keyLayoutActive = list.length ? list[0].id : '';
+  saveDB();
+  res.json({ ok: true });
+});
+
 /* ================= 游戏端网页登录 ================= */
 app.post('/api/game/login/new', (req, res) => {
   if (!Array.isArray(db.gameLogins)) db.gameLogins = [];
@@ -2675,6 +2748,14 @@ app.get('/api/game/session/status', gameAuth, (req, res) => {
     banReason: '',
     sessionId: req.gameSession.sid,
     sessionTimeoutMs: GAME_SESSION_TIMEOUT_MS,
+    reconnect: (function () {
+      var rec = req.gameSession || {};
+      var m = rec.match;
+      if (!m || !m.host || !(Number(m.port) > 0)) return null;
+      var at = Number(rec.matchAt) || 0;
+      if (!at || Date.now() - at > 600000) return null;
+      return { host: String(m.host), port: Number(m.port), code: String(m.code || ''), mode: String(m.mode || ''), matchAt: at };
+    })(),
     user: {
       id: u.id, nickname: u.nickname, avatar: u.avatar || '🎮', isAdmin: !!u.isAdmin,
       muted: !!u.muted, banned: false, points: typeof u.points === 'number' ? u.points : 0,
