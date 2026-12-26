@@ -1711,6 +1711,7 @@
   function startLiveSync() {
     if (liveTimer) return;
     liveTimer = setInterval(() => { softRefreshNow(); }, 3000);
+    if (!pendingGameLoginTimer) pendingGameLoginTimer = setInterval(() => pollPendingGameLogin(), 2500);
   }
 
   async function approveGameLogin() {
@@ -1719,15 +1720,24 @@
     if (!code || !state.token) return;
     // 第二十三轮：不再自动同意——先弹「是否确认登录」，确认才授权，拒绝就把登录码标为 rejected（游戏端会提示被拒绝）。
     if (window.__gameLoginPrompt === code) return;
-    window.__gameLoginPrompt = code;
-    const nick = (state.me && state.me.nickname) ? state.me.nickname : '';
-    openModal(`<h3>是否确认登录游戏？</h3><p class="modal-sub">游戏端请求登录账号「${esc(nick)}」。确认后该设备即可进入游戏；拒绝则本次登录失效。</p>
-      <div class="modal-actions"><button class="btn" id="glDeny">拒绝</button><button class="btn" id="glOk">确认登录</button></div>`);
-    const done = () => {
+    promptGameLogin(code, () => {
       params.delete('gamecode');
       history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params.toString() : ''));
+    });
+  }
+
+  /* 第二十六轮：弹出「是否确认登录游戏」弹窗（URL gamecode 流程与账号密码登录的 pending 轮询共用）。 */
+  function promptGameLogin(code, onDone) {
+    if (!code || !state.token) return;
+    if (window.__gameLoginPrompt === code) return;
+    window.__gameLoginPrompt = code;
+    const nick = (state.me && state.me.nickname) ? state.me.nickname : '';
+    const done = () => {
       window.__gameLoginPrompt = '';
+      if (typeof onDone === 'function') onDone();
     };
+    openModal(`<h3>是否确认登录游戏？</h3><p class="modal-sub">游戏端请求登录账号「${esc(nick)}」。确认后该设备即可进入游戏；拒绝则本次登录失效。</p>
+      <div class="modal-actions"><button class="btn" id="glDeny">拒绝</button><button class="btn" id="glOk">确认登录</button></div>`);
     $('glOk').addEventListener('click', async () => {
       try {
         const d = await api('/api/game/login/approve', { method: 'POST', body: { code } });
@@ -1748,6 +1758,19 @@
       toast('已拒绝本次登录', 'ok');
       done();
     });
+  }
+
+  /* 第二十六轮：轮询当前账号是否有等待确认的游戏登录请求（游戏端输入账号密码后发起）。 */
+  let pendingGameLoginTimer = null;
+  async function pollPendingGameLogin() {
+    if (!state.token || !state.me) return;
+    if (window.__gameLoginPrompt) return;
+    try {
+      const d = await api('/api/game/login/pending');
+      if (!d || !d.pending || !d.pending.code) return;
+      if (window.__gameLoginPrompt) return;
+      promptGameLogin(String(d.pending.code));
+    } catch (e) {}
   }
 
   function checkRepWarning() {
