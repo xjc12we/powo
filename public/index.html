@@ -658,6 +658,7 @@
 
     <nav class="glass dock" id="dock">
       <button data-page="home" class="active"><span class="ico">🏠</span>主页</button>
+      <button data-page="rooms"><span class="ico">🚪</span>房间</button>
       <button data-page="news"><span class="ico">📢</span>公告</button>
       <button data-page="chat"><span class="ico">💬</span>聊天</button>
       <button data-page="profile"><span class="ico">👤</span>个人信息</button>
@@ -1843,7 +1844,7 @@
       b.classList.toggle('active', b.dataset.page === page);
     });
     const host = $('pageHost');
-    const order = ['home', 'news', 'chat', 'profile', 'shop', 'search', 'admin'];
+    const order = ['home', 'rooms', 'news', 'chat', 'profile', 'shop', 'search', 'admin'];
     const prevIdx = order.indexOf(state.prevPage || 'home');
     const nextIdx = order.indexOf(page);
     const dir = nextIdx >= prevIdx ? 1 : -1;
@@ -1854,6 +1855,7 @@
     state.prevPage = page;
 
     if (page === 'home') renderHome();
+    else if (page === 'rooms') renderRooms();
     else if (page === 'news') renderNews();
     else if (page === 'profile') renderProfile();
     else if (page === 'shop') renderShop();
@@ -2015,6 +2017,93 @@
         </span>
         <span style="font-weight:800">${val(r)}</span>
       </div>`).join('') || '<div class="empty">暂无数据</div>';
+  }
+
+  /* ---------- 第三十二轮：房间（网页端联机 / 局域网同步） ---------- */
+  let roomsTimer = null;
+  function roomMembersHtml(r, isOwner) {
+    const ps = r.players || [];
+    if (!ps.length) return '<div class="hint">暂无成员</div>';
+    return ps.map(p => `
+      <div class="row" style="align-items:center;gap:6px;padding:6px 0;border-top:1px solid rgba(255,255,255,.06)">
+        <div style="flex:1;min-width:0;text-align:left">
+          <span style="color:#eaf0fb">${esc(p.name)}</span>
+          ${p.isHost ? '<span class="tag">房主</span>' : ''}
+          <span style="font-size:11px;color:var(--muted)">${p.team ? ' · ' + esc(p.team) + ' 队' : ''}</span>
+        </div>
+        ${isOwner && !p.isHost ? `
+          <button class="mini" data-roomact="kick" data-room="${esc(r.code)}" data-uid="${esc(p.id)}">踢出</button>
+          <button class="mini" data-roomact="mute" data-room="${esc(r.code)}" data-uid="${esc(p.id)}">禁言</button>
+          <button class="mini red" data-roomact="report" data-room="${esc(r.code)}" data-uid="${esc(p.id)}">举报</button>` : ''}
+      </div>`).join('');
+  }
+  function roomCardHtml(r, isOwner) {
+    return `
+      <div class="glass panel" style="padding:12px 16px;margin-bottom:8px">
+        <div class="row" style="align-items:center;gap:6px">
+          <div style="flex:1;min-width:0;text-align:left">
+            <div style="font-weight:800;color:#eaf0fb">${esc(r.name || '房间')}</div>
+            <div style="font-size:12px;color:var(--muted)">房间码 <b style="color:var(--acc2);letter-spacing:2px">${esc(r.code)}</b> · ${r.state === 'playing' ? '对局中' : '大厅等待'} · ${(r.players || []).length}/${r.maxPlayers || 4} 人${r.hostName && !isOwner ? ' · 房主 ' + esc(r.hostName) : ''}</div>
+            ${isOwner ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">房间密码：${r.hasPassword ? '<b style="color:#eaf0fb">' + esc(r.password || '') + '</b>' : '未设置'}</div>` : ''}
+          </div>
+          ${isOwner ? `<button class="mini" data-roomact="rename" data-room="${esc(r.code)}">改名称</button>
+          <button class="mini" data-roomact="pwd" data-room="${esc(r.code)}">改密码</button>` : ''}
+        </div>
+        <div style="margin-top:8px">${roomMembersHtml(r, isOwner)}</div>
+      </div>`;
+  }
+  async function renderRooms() {
+    const host = $('pageHost');
+    let d;
+    try { d = await api('/api/game/rooms/mine'); }
+    catch (e) { host.innerHTML = '<div class="page-title">房间</div><div class="glass panel"><div class="empty">房间信息加载失败</div></div>'; return; }
+    if (state.page !== 'rooms') return;
+    const created = d.created || [], joined = d.joined || [];
+    const scrollY = window.scrollY;
+    host.innerHTML = `
+      <div class="page-title">房间</div>
+      <div class="glass panel" style="padding:12px 16px;margin-bottom:8px">
+        <div class="row"><span style="font-weight:800">我创建的房间</span><span style="font-size:11px;color:var(--muted)">每 5 秒自动刷新</span></div>
+        <div style="margin-top:6px">${created.length ? created.map(r => roomCardHtml(r, true)).join('') : '<div class="hint">当前账号还没有创建房间：在游戏端「网页端联机 / 局域联机 → 我要当房主」创建后会自动同步到这里。</div>'}</div>
+      </div>
+      <div class="glass panel" style="padding:12px 16px;margin-bottom:8px">
+        <div class="row"><span style="font-weight:800">我加入的房间</span></div>
+        <div style="margin-top:6px">${joined.length ? joined.map(r => roomCardHtml(r, false)).join('') : '<div class="hint">还没有加入别人的房间。</div>'}</div>
+      </div>`;
+    window.scrollTo(0, scrollY);
+    host.querySelectorAll('[data-roomact]').forEach(btn => btn.addEventListener('click', async () => {
+      const act = btn.dataset.roomact, code = btn.dataset.room, uid = btn.dataset.uid;
+      try {
+        if (act === 'rename') {
+          const cur = (created.find(r => r.code === code) || {}).name || '';
+          const name = prompt('新的房间名称（1-24 字）', cur);
+          if (name === null) return;
+          if (!name.trim()) { toast('房间名称不能为空', 'bad'); return; }
+          await api('/api/game/rooms/' + encodeURIComponent(code) + '/update', { method: 'POST', body: { name: name.trim() } });
+          toast('房间名称已修改', 'ok');
+        } else if (act === 'pwd') {
+          const pwd = prompt('新的房间密码（留空 = 关闭密码）', '');
+          if (pwd === null) return;
+          await api('/api/game/rooms/' + encodeURIComponent(code) + '/update', { method: 'POST', body: { password: pwd.trim() } });
+          toast(pwd.trim() ? '房间密码已修改' : '已关闭房间密码', 'ok');
+        } else if (act === 'kick') {
+          if (!confirm('确定把该玩家踢出房间？')) return;
+          await api('/api/game/rooms/' + encodeURIComponent(code) + '/kick', { method: 'POST', body: { userId: uid } });
+          toast('已踢出该玩家', 'ok');
+        } else if (act === 'mute') {
+          await api('/api/game/rooms/' + encodeURIComponent(code) + '/mute', { method: 'POST', body: { userId: uid } });
+          toast('已禁言该玩家 10 分钟', 'ok');
+        } else if (act === 'report') {
+          const reason = prompt('举报原因（可留空）', '');
+          if (reason === null) return;
+          await api('/api/game/rooms/' + encodeURIComponent(code) + '/report', { method: 'POST', body: { userId: uid, reason } });
+          toast('已举报该玩家', 'ok');
+        }
+        renderRooms();
+      } catch (e) { toast(e.message || '操作失败', 'bad'); }
+    }));
+    if (roomsTimer) clearInterval(roomsTimer);
+    roomsTimer = setInterval(() => { if (state.page === 'rooms') renderRooms(); else { clearInterval(roomsTimer); roomsTimer = null; } }, 5000);
   }
 
   /* ---------- 公告 ---------- */
