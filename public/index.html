@@ -1898,7 +1898,7 @@
           <div>
             <div class="kd-label">KD（每击杀 +0.1）</div>
             <div style="font-size:11.5px;color:#9fb0d0;margin-top:6px">
-              ${s.kills} 击杀 / ${s.deaths} 死亡
+              ${s.kills} 击杀
             </div>
           </div>
           <div class="kd-value">${me.kd}</div>
@@ -1915,11 +1915,6 @@
           <div class="stat-ico">🎯</div>
           <div class="stat-val">${s.kills}</div>
           <div class="stat-key">击杀数</div>
-        </div>
-        <div class="glass stat">
-          <div class="stat-ico">💀</div>
-          <div class="stat-val">${s.deaths}</div>
-          <div class="stat-key">被击杀数</div>
         </div>
         <div class="glass stat">
           <div class="stat-ico">🏅</div>
@@ -1974,9 +1969,10 @@
     const rows = lbRowsHtml(d, sort);
     const myPoints = state.me && typeof state.me.points === 'number' ? state.me.points : 0;
     const myIdx = sort === 'points' && state.me ? d.list.findIndex(r => r.user.id === state.me.id) : -1;
+    const sortNames = { kd: 'KD', kills: '击杀数', playtime: '游玩时长', points: '简分' };
     const sub = sort === 'points'
       ? '按简分排序 · 你的简分：' + myPoints + (myIdx >= 0 ? ' · 第 ' + (myIdx + 1) + ' 名' : '') + ' · 隐藏资料与被封禁的玩家不参与排名'
-      : '隐藏资料与被封禁的玩家不参与排名 · 每 5 秒自动刷新';
+      : '按' + (sortNames[sort] || 'KD') + '排序 · 隐藏资料与被封禁的玩家不参与排名 · 每 5 秒自动刷新';
 
     openModal(`
       <h3>全服排行榜</h3>
@@ -1984,7 +1980,6 @@
       <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
         <button class="mini ${sort === 'kd' ? 'green' : ''}" data-lb="kd">KD</button>
         <button class="mini ${sort === 'kills' ? 'green' : ''}" data-lb="kills">击杀榜</button>
-        <button class="mini ${sort === 'deaths' ? 'green' : ''}" data-lb="deaths">被淘汰榜</button>
         <button class="mini ${sort === 'playtime' ? 'green' : ''}" data-lb="playtime">时长榜</button>
         <button class="mini ${sort === 'points' ? 'green' : ''}" data-lb="points">简分榜</button>
       </div>
@@ -2005,14 +2000,20 @@
   let lbTimer = null;
   function lbRowsHtml(d, sort) {
     const s = sort || window.__lbSort || 'kd';
+    const val = r => {
+      if (s === 'points') return (r.points ?? 0);
+      if (s === 'kills') return r.kills;
+      if (s === 'playtime') return fmtPlaytime(r.playtime);
+      return r.kd;
+    };
     return d.list.map(r => `
       <div class="row" style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)">
         <span style="flex:0 0 auto;width:28px;font-weight:800;color:${r.rank <= 3 ? 'var(--gold)' : 'var(--muted)'}">${r.rank}</span>
         <span style="flex:1;min-width:0;text-align:left">
           <span style="color:#eaf0fb">${esc(r.user.nickname)}</span>
-          <span style="display:block;font-size:11px;color:var(--muted)">击杀 ${r.kills} · 死亡 ${r.deaths} · ${fmtPlaytime(r.playtime)} · 简分 ${r.points ?? 0}</span>
+          <span style="display:block;font-size:11px;color:var(--muted)">KD ${r.kd} · 击杀 ${r.kills} · 时长 ${fmtPlaytime(r.playtime)} · 简分 ${r.points ?? 0}</span>
         </span>
-        <span style="font-weight:800">${s === 'points' ? (r.points ?? 0) : r.kd}</span>
+        <span style="font-weight:800">${val(r)}</span>
       </div>`).join('') || '<div class="empty">暂无数据</div>';
   }
 
@@ -2374,7 +2375,6 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
         <div class="panel-title">联机战绩</div>
         <div class="row"><span>KD（每击杀 +0.1）</span><span style="font-weight:800">${me.kd}</span></div>
         <div class="row"><span>击杀数</span><span>${(me.stats || {}).kills ?? 0}</span></div>
-        <div class="row"><span>被击杀数</span><span>${(me.stats || {}).deaths ?? 0}</span></div>
         <div class="row"><span>游玩时长（仅联机）</span><span>${fmtPlaytime((me.stats || {}).playtime)}</span></div>
         <div class="hint">训练场与单人模式不计入 KD 和游玩时长；简分来自每日打卡与作者调整，击杀不会增加简分。</div>
       </div>
@@ -2858,7 +2858,6 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
             <div class="row"><span>简分</span><span style="font-weight:800">${u.points ?? 0}</span></div>
             <div class="row"><span>KD（每击杀 +0.1）</span><span style="font-weight:800">${u.kd}</span></div>
             <div class="row"><span>击杀</span><span>${s.kills}</span></div>
-            <div class="row"><span>被击杀</span><span>${s.deaths}</span></div>
             <div class="row"><span>游玩时长</span><span>${fmtPlaytime(s.playtime)}</span></div>
           </div>
         </div>
@@ -4224,7 +4223,7 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
               const me = state.me || {};
               const isAuthor = me.email === '3546710072@qq.com';
               const isSelf = me.id === v.id;
-              const canKd = !isSelf && (isAuthor || !v.isAdmin);
+              const canKd = isAuthor || (!isSelf && !v.isAdmin);
               if (!canKd) return `<div class="hint" style="margin-top:6px;font-size:12px">${isSelf ? '不能管理自己的 KD' : '仅作者可管理管理员的 KD'}</div>`;
               return `<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
                 <button class="mini" data-kd="0.1:${v.id}">+0.1 KD</button>
@@ -4233,7 +4232,6 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
               </div>`;
             })()}
             <div class="row" style="margin-top:10px"><span>击杀数</span><span>${v.stats.kills}</span></div>
-            <div class="row"><span>被击杀数</span><span>${v.stats.deaths}</span></div>
             <div class="row"><span>游玩时长</span><span>${fmtPlaytime(v.stats.playtime)}</span></div>
             <div class="row"><span>注册时间</span><span>${fmtDate(v.createdAt)}</span></div>
           </div>
