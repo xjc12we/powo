@@ -2539,6 +2539,12 @@ app.post('/api/game/login/start', (req, res) => {
   if (user.banned) {
     return res.status(403).json({ error: '此账号已被封禁', message: '此账号已被封禁', code: 'banned', banned: true });
   }
+  // 同一账号之前未确认的登录请求作废，避免网页端弹出过期的确认框。
+  for (const g of db.gameLogins) {
+    if (g && g.userId === user.id && g.status === 'pending') {
+      g.status = 'rejected'; g.reason = 'superseded'; g.message = '游戏端重新发起了登录请求'; g.rejectedAt = now;
+    }
+  }
   const code = String(crypto.randomInt(100000, 1000000));
   db.gameLogins.push({ code, status: 'pending', createdAt: now, version, userId: user.id, account: user.account, via: 'password' });
   saveDB();
@@ -2605,6 +2611,14 @@ app.post('/api/game/login/reject', auth, (req, res) => {
   if (g.status === 'pending') {
     rejectGameLogin(g, 'denied', '网页端已拒绝本次登录');
   }
+  res.json({ ok: true });
+});
+
+/* 游戏端取消本次登录（用户点了「取消登录」）：把登录码标为 rejected，网页端不再弹确认框。 */
+app.post('/api/game/login/cancel', (req, res) => {
+  const code = String((req.body || {}).code || '');
+  const g = (db.gameLogins || []).find(x => x.code === code);
+  if (g && g.status === 'pending') rejectGameLogin(g, 'cancelled', '游戏端已取消本次登录');
   res.json({ ok: true });
 });
 
