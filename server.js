@@ -478,14 +478,14 @@ function fmtDateCN(ts) {
 /* ================= 游戏版本控制（作者可配置） ================= */
 /* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
  * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
-const GAME_VERSION_DEFAULT = '0.4.6';
+const GAME_VERSION_DEFAULT = '0.4.7';
 function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   // 自动默认区间随游戏版本走：旧版自动写入的 0.4.2~0.4.2（或 0.4.3~0.4.3）升级到当前默认。
   if (db.settings.gameVersionMin === db.settings.gameVersionMax
-      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5'].includes(db.settings.gameVersionMin)
+      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6'].includes(db.settings.gameVersionMin)
       && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
     db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
@@ -576,7 +576,8 @@ function auth(req, res, next) {
     const self = '/api/users/' + user.id;
     const allowed = p === '/api/me' || p === '/api/me/warnings/read' || p === '/api/badges'
       || p === self || p === '/api/announcements' || p.startsWith('/api/announcements/')
-      || p === '/api/mails' || p.startsWith('/api/mails/') || p === '/api/settings';
+      || p === '/api/mails' || p.startsWith('/api/mails/') || p === '/api/settings'
+      || p.startsWith('/api/game/login/');
     if (!allowed) {
       return res.status(403).json({ error: '信誉分过低，仅可查看自己的信息', limited: true, reputation: repOf(user) });
     }
@@ -2514,6 +2515,36 @@ function rejectGameLogin(g, codeName, message) {
   saveDB();
 }
 
+/* 游戏端直接输入账号/邮箱+密码登录（第二十六轮）：
+ * 校验账号存在且密码正确后生成绑定该账号的登录码；网页端该账号会收到确认弹窗。 */
+app.post('/api/game/login/start', (req, res) => {
+  if (!Array.isArray(db.gameLogins)) db.gameLogins = [];
+  const now = Date.now();
+  db.gameLogins = db.gameLogins.filter(g => now - g.createdAt < 30 * 60 * 1000);
+  const b = req.body || {};
+  const account = String(b.account || '').trim().toLowerCase();
+  const password = String(b.password || '');
+  if (!account || !password) return res.status(400).json({ error: '请输入账号和密码', message: '请输入账号和密码', code: 'empty' });
+  if (account.length > 100 || password.length > 100) return res.status(400).json({ error: '账号或密码错误', message: '账号或密码错误', code: 'bad_credentials' });
+  const version = normalizeGameVersion(b.version);
+  const vc = checkGameVersion(version);
+  if (!vc.ok) {
+    return res.status(403).json({ error: gameVersionBlockMessage(), message: gameVersionBlockMessage(), code: 'version',
+      versionBlocked: true, reason: vc.reason, min: vc.min, max: vc.max });
+  }
+  const user = db.users.find(u => (u.email || '').toLowerCase() === account || (u.account || '').toLowerCase() === account);
+  if (!user || !verifyPassword(password, user.salt, user.hash)) {
+    return res.status(400).json({ error: '账号或密码错误', message: '账号或密码错误', code: 'bad_credentials' });
+  }
+  if (user.banned) {
+    return res.status(403).json({ error: '此账号已被封禁', message: '此账号已被封禁', code: 'banned', banned: true });
+  }
+  const code = String(crypto.randomInt(100000, 1000000));
+  db.gameLogins.push({ code, status: 'pending', createdAt: now, version, userId: user.id, account: user.account, via: 'password' });
+  saveDB();
+  res.json({ ok: true, code, userId: user.id, nickname: user.nickname, version });
+});
+
 app.post('/api/game/login/approve', authAllowBanned, (req, res) => {
   if (!Array.isArray(db.gameLogins)) return res.status(404).json({ error: '登录码无效' });
   const code = String((req.body || {}).code || '');
@@ -2526,6 +2557,10 @@ app.post('/api/game/login/approve', authAllowBanned, (req, res) => {
   if (!vcApprove.ok) {
     rejectGameLogin(g, 'version', gameVersionBlockMessage());
     return res.status(403).json({ error: gameVersionBlockMessage(), message: gameVersionBlockMessage(), code: 'version' });
+  }
+  // 账号密码方式发起的登录码绑定了账号：只有该账号可以确认或拒绝。
+  if (g.userId && g.userId !== req.user.id) {
+    return res.status(403).json({ error: '此登录码不属于当前账号，请用对应的网页账号确认', message: '此登录码不属于当前账号，请用对应的网页账号确认', code: 'wrong_account' });
   }
   if (g.status === 'approved') {
     // 同一个登录码：只有原账号可重试（例如上次授权后游戏没来得及取 token 且会话已超时）；
@@ -2564,10 +2599,22 @@ app.post('/api/game/login/reject', auth, (req, res) => {
   const code = String((req.body || {}).code || '');
   const g = (db.gameLogins || []).find(x => x.code === code);
   if (!g) return res.status(404).json({ error: '登录码无效' });
+  if (g.userId && g.userId !== req.user.id) {
+    return res.status(403).json({ error: '此登录码不属于当前账号' });
+  }
   if (g.status === 'pending') {
     rejectGameLogin(g, 'denied', '网页端已拒绝本次登录');
   }
   res.json({ ok: true });
+});
+
+/* 网页端轮询：当前登录账号是否有等待确认的游戏登录请求（账号密码方式发起）。 */
+app.get('/api/game/login/pending', auth, (req, res) => {
+  const now = Date.now();
+  const list = (db.gameLogins || []).filter(g => g && g.userId === req.user.id && g.status === 'pending'
+    && now - Number(g.createdAt || 0) < 30 * 60 * 1000);
+  const latest = list.length ? list[list.length - 1] : null;
+  res.json({ ok: true, pending: latest ? { code: latest.code, createdAt: latest.createdAt, version: latest.version || '' } : null });
 });
 
 app.get('/api/game/login/poll', (req, res) => {
