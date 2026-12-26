@@ -478,14 +478,14 @@ function fmtDateCN(ts) {
 /* ================= 游戏版本控制（作者可配置） ================= */
 /* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
  * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
-const GAME_VERSION_DEFAULT = '0.5.0.1';
+const GAME_VERSION_DEFAULT = '0.5.0.2';
 function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   // 自动默认区间随游戏版本走：旧版自动写入的 0.4.2~0.4.2（或 0.4.3~0.4.3）升级到当前默认。
   if (db.settings.gameVersionMin === db.settings.gameVersionMax
-      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9'].includes(db.settings.gameVersionMin)
+      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1'].includes(db.settings.gameVersionMin)
       && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
     db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
@@ -2564,6 +2564,70 @@ app.delete('/api/game/keylayout/:id', auth, (req, res) => {
   res.json({ ok: true });
 });
 
+/* 第三十一轮：设置模板（跨版本保存设置内容）——与键位同一套管理方式。 */
+function ensureSettingsTemplates(u) {
+  if (!Array.isArray(u.settingsTemplates)) u.settingsTemplates = [];
+  return u.settingsTemplates;
+}
+function settingsTemplateView(r) {
+  return { id: r.id, name: r.name || '自定义设置', savedAt: r.savedAt || 0, source: r.source || 'game', data: r.data || {} };
+}
+app.get('/api/game/settings', auth, (req, res) => {
+  const list = ensureSettingsTemplates(req.user);
+  const activeId = String(req.user.settingsTemplateActive || '');
+  const active = list.find(r => r.id === activeId) || null;
+  res.json({ ok: true, list: list.map(settingsTemplateView), activeId: active ? active.id : '', active: active ? settingsTemplateView(active) : null });
+});
+/* 游戏端设置改动后自动上传：更新账号的「游戏端设置」记录。 */
+app.post('/api/game/settings', auth, (req, res) => {
+  const list = ensureSettingsTemplates(req.user);
+  const b = req.body || {};
+  const data = b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings) ? b.settings : null;
+  if (!data) return res.status(400).json({ error: '设置数据无效' });
+  const json = JSON.stringify(data);
+  if (json.length > 400000) return res.status(413).json({ error: '设置数据过大' });
+  const now = Date.now();
+  let rec = list.find(r => r.id === 'game');
+  if (!rec) {
+    rec = { id: 'game', name: '游戏端设置', source: 'game', savedAt: now, data };
+    list.push(rec);
+  } else {
+    rec.savedAt = now;
+    rec.data = data;
+  }
+  req.user.settingsTemplateActive = 'game';
+  saveDB();
+  res.json({ ok: true, id: rec.id, savedAt: rec.savedAt });
+});
+app.post('/api/game/settings/:id/active', auth, (req, res) => {
+  const list = ensureSettingsTemplates(req.user);
+  const rec = list.find(r => r.id === req.params.id);
+  if (!rec) return res.status(404).json({ error: '设置模板不存在' });
+  rec.savedAt = Date.now();
+  req.user.settingsTemplateActive = rec.id;
+  saveDB();
+  res.json({ ok: true, activeId: rec.id, savedAt: rec.savedAt });
+});
+app.post('/api/game/settings/:id/rename', auth, (req, res) => {
+  const list = ensureSettingsTemplates(req.user);
+  const rec = list.find(r => r.id === req.params.id);
+  if (!rec) return res.status(404).json({ error: '设置模板不存在' });
+  const name = String((req.body || {}).name || '').trim();
+  if (!name || name.length > 24) return res.status(400).json({ error: '名称需 1-24 个字' });
+  rec.name = name;
+  saveDB();
+  res.json({ ok: true, name: rec.name });
+});
+app.delete('/api/game/settings/:id', auth, (req, res) => {
+  const list = ensureSettingsTemplates(req.user);
+  const i = list.findIndex(r => r.id === req.params.id);
+  if (i < 0) return res.status(404).json({ error: '设置模板不存在' });
+  list.splice(i, 1);
+  if (req.user.settingsTemplateActive === req.params.id) req.user.settingsTemplateActive = list.length ? list[0].id : '';
+  saveDB();
+  res.json({ ok: true });
+});
+
 /* ================= 游戏端网页登录 ================= */
 app.post('/api/game/login/new', (req, res) => {
   if (!Array.isArray(db.gameLogins)) db.gameLogins = [];
@@ -2755,6 +2819,8 @@ app.get('/api/game/session/status', gameAuth, (req, res) => {
       var rec = req.gameSession || {};
       var m = rec.match;
       if (!m || !m.host || !(Number(m.port) > 0)) return null;
+      // 第三十一轮：本机心跳仍在同一对局里（正在大厅/对局中）不提示重连，避免房主/玩家被弹窗打断。
+      if (rec.hbActive === true && Date.now() - Number(rec.hbAt || 0) < 25000) return null;
       var at = Number(rec.matchAt) || 0;
       if (!at || Date.now() - at > 600000) return null;
       return { host: String(m.host), port: Number(m.port), code: String(m.code || ''), mode: String(m.mode || ''), matchAt: at };
@@ -2824,6 +2890,8 @@ app.post('/api/game/stats/heartbeat', gameAuth, (req, res) => {
   const sess = req.gameSession;
   const u = req.user;
   const st = normalizeStats(u.stats);
+  sess.hbAt = now;
+  sess.hbActive = active;
   let added = 0;
   if (active) {
     if (sess.playAt && now > sess.playAt) {
