@@ -2273,6 +2273,53 @@
   }
 
   /* ---------- 个人信息 ---------- */
+  /* 第二十八轮：个人信息里的自定义键位保存管理（游戏端保存后自动上传）。 */
+  async function loadKeyLayouts() {
+    const box = $('keyLayoutList');
+    if (!box) return;
+    try {
+      const d = await api('/api/game/keylayout');
+      const list = d.list || [];
+      if (!list.length) {
+        box.innerHTML = '<div class="hint">还没有保存的键位：在游戏端打开「自定义键位」调整后关闭保存，会自动上传到这里。</div>';
+        return;
+      }
+      box.innerHTML = list.map(r => `
+        <div class="row" style="align-items:center;gap:8px;padding:6px 0;border-top:1px solid rgba(255,255,255,.06)">
+          <div style="flex:1;min-width:0">
+            <div style="color:var(--txt);font-weight:600">${esc(r.name)} ${d.activeId === r.id ? '<span class="tag">当前应用</span>' : ''}</div>
+            <div style="font-size:11px;color:var(--muted)">${fmtTime(r.savedAt)} 保存</div>
+          </div>
+          <button class="mini" data-keyact="active" data-keyid="${esc(r.id)}" ${d.activeId === r.id ? 'disabled' : ''}>应用到游戏</button>
+          <button class="mini" data-keyact="rename" data-keyid="${esc(r.id)}">重命名</button>
+          <button class="mini red" data-keyact="delete" data-keyid="${esc(r.id)}">删除</button>
+        </div>`).join('');
+      box.querySelectorAll('[data-keyact]').forEach(btn => btn.addEventListener('click', async () => {
+        const id = btn.dataset.keyid, act = btn.dataset.keyact;
+        try {
+          if (act === 'active') {
+            await api('/api/game/keylayout/' + encodeURIComponent(id) + '/active', { method: 'POST' });
+            toast('已设为当前键位，游戏端下次登录会自动应用', 'ok');
+          } else if (act === 'rename') {
+            const name = prompt('新的键位名称（1-24 字）', '');
+            if (name === null) return;
+            const nm = name.trim();
+            if (!nm) { toast('名称不能为空', 'bad'); return; }
+            await api('/api/game/keylayout/' + encodeURIComponent(id) + '/rename', { method: 'POST', body: { name: nm } });
+            toast('已重命名', 'ok');
+          } else if (act === 'delete') {
+            if (!confirm('确定删除这份已保存的键位？')) return;
+            await api('/api/game/keylayout/' + encodeURIComponent(id), { method: 'DELETE' });
+            toast('已删除', 'ok');
+          }
+          loadKeyLayouts();
+        } catch (e) { toast(e.message || '操作失败', 'bad'); }
+      }));
+    } catch (e) {
+      box.innerHTML = '<div class="hint">键位列表加载失败</div>';
+    }
+  }
+
   function renderProfile() {
     const me = state.me;
     const now = Date.now();
@@ -2315,6 +2362,12 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
 
       <div class="glass panel" style="padding:12px 16px;margin-bottom:8px">
         <div class="row" style="cursor:pointer" id="invRow"><span>背包管理</span><span style="font-weight:800;color:var(--acc2)">查看 ›</span></div>
+      </div>
+
+      <div class="glass panel" id="keyLayoutPanel" style="padding:12px 16px;margin-bottom:8px">
+        <div class="row"><span style="font-weight:800">自定义键位</span><span style="font-size:11px;color:var(--muted)">跨版本保存</span></div>
+        <div class="hint" style="margin-top:4px">游戏端在「自定义键位」里保存后会自动上传到这里；游戏更新/重装后登录会自动应用网页端保存的键位。</div>
+        <div id="keyLayoutList" style="margin-top:8px;font-size:13px;color:var(--muted)">加载中…</div>
       </div>
 
       <div class="glass panel">
@@ -2436,6 +2489,7 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
     }
 
     if ($('invRow')) $('invRow').addEventListener('click', openInventory);
+    loadKeyLayouts();
 
     // 作者：游戏版本控制（仅作者可见的「个人信息」面板）
     if ($('gameVersionPanel')) {
