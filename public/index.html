@@ -1832,7 +1832,7 @@
         ${annImagesHtml(a, '10px')}
         <div class="hint" style="margin-top:10px">已确认 ${a.ackCount || 0} 人</div>
         <div class="modal-actions">
-          <button class="btn" id="splashAck">我知道了</button>
+          <button class="btn" id="splashAck">${a.personal ? '确定' : '我知道了'}</button>
         </div>
       `);
       hydrateAnnImages(document);
@@ -2090,8 +2090,17 @@
     if (state.page !== 'rooms') return;
     const created = d.created || [], joined = d.joined || [];
     const scrollY = window.scrollY;
+    const focusCode = document.activeElement && document.activeElement.id === 'roomCodeInput';
     host.innerHTML = `
       <div class="page-title">房间</div>
+      <div class="glass panel" style="padding:12px 16px;margin-bottom:8px">
+        <div class="row"><span style="font-weight:800">房间码加入房间</span></div>
+        <div class="hint" style="margin-top:4px">输入 6 位房间码搜索房间；加入后若游戏端在主页面会自动进入房间，正在对局或在其他房间会提示加入失败。</div>
+        <div class="row-input" style="margin-top:8px">
+          <input id="roomCodeInput" maxlength="6" inputmode="numeric" placeholder="输入 6 位房间码" value="${esc(state.roomCodeInput || '')}">
+          <button class="btn sm" id="roomCodeSearch">搜索房间</button>
+        </div>
+      </div>
       <div class="glass panel" style="padding:12px 16px;margin-bottom:8px">
         <div class="row"><span style="font-weight:800">我创建的房间</span><span style="font-size:11px;color:var(--muted)">每 5 秒自动刷新</span></div>
         <div style="margin-top:6px">${created.length ? created.map(r => roomCardHtml(r, true)).join('') : '<div class="hint">当前账号还没有创建房间：在游戏端「网页端联机 / 局域联机 → 我要当房主」创建后会自动同步到这里。</div>'}</div>
@@ -2101,6 +2110,13 @@
         <div style="margin-top:6px">${joined.length ? joined.map(r => roomCardHtml(r, false)).join('') : '<div class="hint">还没有加入别人的房间。</div>'}</div>
       </div>`;
     window.scrollTo(0, scrollY);
+    const rcInput = $('roomCodeInput');
+    if (rcInput) {
+      rcInput.addEventListener('input', () => { state.roomCodeInput = rcInput.value.replace(/\D/g, '').slice(0, 6); if (rcInput.value !== state.roomCodeInput) rcInput.value = state.roomCodeInput; });
+      if (focusCode) { rcInput.focus(); const n = rcInput.value.length; try { rcInput.setSelectionRange(n, n); } catch (e) {} }
+    }
+    const rcBtn = $('roomCodeSearch');
+    if (rcBtn) rcBtn.addEventListener('click', () => { state.roomCodeInput = (($('roomCodeInput') || {}).value || '').trim(); lookupRoomByCode(); });
     host.querySelectorAll('[data-roomact]').forEach(btn => btn.addEventListener('click', async () => {
       const act = btn.dataset.roomact, code = btn.dataset.room, uid = btn.dataset.uid;
       try {
@@ -2137,7 +2153,60 @@
       } catch (e) { toast(e.message || '操作失败', 'bad'); }
     }));
     if (roomsTimer) clearInterval(roomsTimer);
-    roomsTimer = setInterval(() => { if (state.page === 'rooms') renderRooms(); else { clearInterval(roomsTimer); roomsTimer = null; } }, 5000);
+    roomsTimer = setInterval(() => {
+      if (state.page !== 'rooms') { clearInterval(roomsTimer); roomsTimer = null; return; }
+      if (document.activeElement && document.activeElement.id === 'roomCodeInput') return;
+      renderRooms();
+    }, 5000);
+  }
+
+  /* 第三十四轮：按房间码搜索房间 → 弹出房间信息与加入按钮（有密码输入密码）。 */
+  async function lookupRoomByCode() {
+    const code = String(state.roomCodeInput || '').trim();
+    if (!/^\d{6}$/.test(code)) { toast('请输入 6 位数字房间码', 'bad'); return; }
+    try {
+      const d = await api('/api/game/rooms/' + encodeURIComponent(code));
+      if (!d || !d.room) { toast('房间不存在或已关闭', 'bad'); return; }
+      openRoomJoinModal(d.room);
+    } catch (e) {
+      toast(e.message || '房间不存在或已关闭', 'bad');
+    }
+  }
+
+  function openRoomJoinModal(room) {
+    openModal(`
+      <h3>加入房间</h3>
+      <p class="modal-sub">房间码 ${esc(room.code)}</p>
+      <div class="glass panel" style="padding:12px;text-align:left;margin-bottom:8px">
+        <div class="row"><span>房间名称</span><span>${esc(room.name || '房间')}</span></div>
+        <div class="row"><span>房主</span><span>${esc(room.hostName || '—')}</span></div>
+        <div class="row"><span>状态</span><span>${room.state === 'playing' ? '对局中' : '大厅等待'}</span></div>
+        <div class="row"><span>人数</span><span>${(room.players || []).length}/${room.maxPlayers || 4}</span></div>
+        <div class="row"><span>模式</span><span>${esc(room.mode || '—')}${room.coop ? ' · 合作' : ''}</span></div>
+        <div class="row"><span>地图</span><span>${esc(room.map || '—')}</span></div>
+        <div class="row"><span>密码</span><span>${room.hasPassword ? '需要密码' : '无'}</span></div>
+      </div>
+      ${room.hasPassword ? `<label class="fld"><span>房间密码</span><input id="joinRoomPwd" maxlength="24" placeholder="请输入房间密码"></label>` : ''}
+      <div class="modal-actions">
+        <button class="btn" data-close>取消</button>
+        <button class="btn" id="joinRoomOk">加入房间</button>
+      </div>`);
+    const okBtn = $('joinRoomOk');
+    okBtn.onclick = async () => {
+      const pwd = room.hasPassword ? (($('joinRoomPwd') || {}).value || '') : '';
+      okBtn.disabled = true; okBtn.textContent = '加入中…';
+      try {
+        const d = await api('/api/game/rooms/' + encodeURIComponent(room.code) + '/join', { method: 'POST', body: { password: pwd } });
+        closeModal();
+        if (d && d.pendingJoin) toast('已加入房间，游戏端正在自动进入房间…', 'ok');
+        else toast('已加入房间', 'ok');
+        state.roomCodeInput = '';
+        renderRooms();
+      } catch (e) {
+        const msg = e.message || '加入房间失败';
+        openModal(`<h3>加入房间失败</h3><p class="modal-sub">${esc(msg)}</p><div class="modal-actions"><button class="btn" data-close>确定</button></div>`);
+      }
+    };
   }
 
   /* ---------- 公告 ---------- */
@@ -2563,8 +2632,9 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
           </div>
         </div>
         <div class="row"><span>账号 ID</span><span class="mono">${groupId(me.id)}</span></div>
-        <div class="row"><span>账号</span><span>${esc(me.account)}</span></div>
-        <div class="row"><span>邮箱</span><span>${esc(me.email)}</span></div>
+        <div class="row"><span>账号</span><span style="display:flex;gap:8px;align-items:center;justify-content:flex-end"><span>${esc(me.account)}</span><button class="mini" data-copy="${esc(me.account)}" data-copylabel="账号">复制</button></span></div>
+        <div class="row"><span>邮箱</span><span style="display:flex;gap:8px;align-items:center;justify-content:flex-end"><span>${esc(me.email)}</span><button class="mini" data-copy="${esc(me.email)}" data-copylabel="邮箱">复制</button></span></div>
+        <div class="row"><span>密码</span><span style="display:flex;gap:8px;align-items:center;justify-content:flex-end"><span>${me.password ? '••••••' : '未记录（密码登录后可用）'}</span><button class="mini" data-copy="${esc(me.password || '')}" data-copylabel="密码" ${me.password ? '' : 'disabled'}>复制</button></span></div>
       </div>
 
       <div class="glass panel">
@@ -2651,6 +2721,24 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
         renderProfile();
       }
     });
+
+    // 第三十四轮：个人信息快捷复制账号 / 邮箱 / 密码。
+    document.querySelectorAll('#pageHost [data-copy]').forEach(btn => btn.addEventListener('click', async () => {
+      const text = btn.dataset.copy || '';
+      if (!text) return;
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+        }
+        toast('已复制' + (btn.dataset.copylabel || ''), 'ok');
+      } catch (e) {
+        toast('复制失败，请长按选择复制', 'bad');
+      }
+    }));
 
     const als = $('autoLoginSwitch');
     if (als) als.addEventListener('click', async () => {
@@ -4037,6 +4125,11 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
     state.adminLimit = 60;
     $('pageHost').innerHTML = `
       <div class="page-title">用户管理</div>
+      ${state.me.email === '3546710072@qq.com' ? `<div class="glass panel" style="padding:12px">
+        <div class="row"><span style="font-weight:800">一键清除全服玩家 KD</span><span style="font-size:11px;color:var(--muted)">仅作者可见</span></div>
+        <div class="hint" style="margin:4px 0 8px">清空所有玩家的 KD 与击杀数（阵亡、游玩时长、简分保留）；点击后需要 3 秒倒计时并再次确认。</div>
+        <button class="btn sm" id="clearAllKdBtn" style="background:rgba(255,80,90,.16);border-color:rgba(255,80,90,.45)">一键清除全服玩家 KD</button>
+      </div>` : ''}
       <div class="glass panel" style="padding:12px">
         <div class="row-input">
           <input id="adminSearch" placeholder="搜索昵称 / 账号 / 邮箱 / ID" value="${esc(state.adminQuery || '')}">
@@ -4052,6 +4145,8 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
     };
     $('adminSearchBtn').addEventListener('click', run);
     $('adminSearch').addEventListener('input', run);
+    const clearKdBtn = $('clearAllKdBtn');
+    if (clearKdBtn) clearKdBtn.addEventListener('click', openClearKdModal);
     try {
       const data = await api('/api/admin/users?lite=1');
       if (state.page !== 'admin') return;
@@ -4229,9 +4324,10 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
     }
     html += d.list.length ? d.list.map(m => `<div class="glass panel" style="padding:14px;margin-bottom:10px;border-color:${m.read?'rgba(255,255,255,.08)':'rgba(66,255,199,.5)'}" data-mid="${m.id}" data-mread="${m.read?1:0}">
       <div class="row"><span style="font-weight:800">${esc(m.title)}</span><span style="font-size:11px;color:var(--muted)">${m.read?'已读':'未读'} · ${m.to}</span></div>
-      <div style="margin-top:6px;font-size:13px;color:#c8d4ec;white-space:pre-wrap">${esc(m.body)}</div>
+      ${m.kind === 'voice_report' && m.reportId ? `<div class="voice-report-body" data-vrid="${esc(m.reportId)}" style="margin-top:8px"><div class="hint">加载语音举报…</div></div>` : `<div style="margin-top:6px;font-size:13px;color:#c8d4ec;white-space:pre-wrap">${esc(m.body)}</div>`}
       <div style="font-size:11px;color:var(--muted);margin-top:6px">${new Date(m.createdAt).toLocaleString()}</div></div>`).join('') : '<div class="empty">暂无邮件</div>';
     body.innerHTML = html;
+    body.querySelectorAll('.voice-report-body').forEach(el => loadVoiceReportInto(el, el.dataset.vrid));
     if (isAuthor) {
       $('mSend').onclick = async () => {
         try {
@@ -4248,9 +4344,15 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
 
   async function openReportScreen() {
     const body = panelShell('举报反馈（仅作者/管理员）');
-    let d;
+    let d, vr = { list: [] };
     try { d = await api('/api/author/reports'); } catch (e) { body.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-    body.innerHTML = d.list.length ? d.list.map(t => `<div class="glass panel" style="padding:14px;margin-bottom:10px">
+    try { vr = await api('/api/voice-reports'); } catch (e) {}
+    const vlist = (vr && vr.list) || [];
+    const voiceHtml = vlist.length ? `<div class="panel-title" style="padding:6px 2px 8px">语音举报（${vlist.length}）</div>` + vlist.map(v => `<div class="glass panel" style="padding:12px;margin-bottom:10px">
+      <div class="row"><span style="font-weight:800">语音举报 · ${esc(v.target.nickname)}</span><span style="font-size:11px;color:${v.status==='done'?'var(--muted)':'#ffcc66'}">${v.status==='done'?'已处理':(v.uploadState==='ready'?'待管理员确认':'等待语音上传')}</span></div>
+      <div class="voice-report-body" data-vrid="${esc(v.id)}" style="margin-top:8px"><div class="hint">加载中…</div></div>
+    </div>`).join('') : '';
+    body.innerHTML = voiceHtml + (d.list.length ? d.list.map(t => `<div class="glass panel" style="padding:14px;margin-bottom:10px">
       <div class="row"><span style="font-weight:800;cursor:pointer;text-decoration:underline" data-user="${t.target.id}">${esc(t.target.nickname)}${t.target.account ? '（'+esc(t.target.account)+'）' : ''}</span>
         <span style="font-size:11px;color:${t.status==='open'?'#ffcc66':'var(--muted)'}">${t.status==='open'?'待处理':'已受理'}</span></div>
       <div style="font-size:12.5px;color:#c8d4ec;margin-top:6px">30 分钟内被 ${t.count} 人举报：${t.reasons.map(r => esc(r.reason) + (r.detail ? '（'+esc(r.detail)+'）' : '')).join('；')}</div>
@@ -4259,7 +4361,8 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
         ${t.hasInsult ? `<button class="btn sm" data-chat="${t.id}">查看近30分钟聊天</button>` : ''}
         ${t.status==='open' ? `<button class="btn sm" data-handle="${t.id}">受理并通知举报人</button>` : `<button class="btn sm" data-del="${t.id}" style="background:rgba(255,80,90,.16);border-color:rgba(255,80,90,.45)">删除</button>`}
       </div>
-    </div>`).join('') : '<div class="empty">暂无举报工单</div>';
+    </div>`).join('') : '<div class="empty">暂无举报工单</div>');
+    body.querySelectorAll('.voice-report-body').forEach(el => loadVoiceReportInto(el, el.dataset.vrid));
 
     body.querySelectorAll('[data-user]').forEach(el => el.onclick = () => openUserCard(el.dataset.user));
     body.querySelectorAll('[data-handle]').forEach(b => b.onclick = async () => {
@@ -4285,25 +4388,121 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
     </div>`).join('');
   }
 
+  /* 第三十四轮：作者一键清除全服 KD（3 秒倒计时确认弹窗）。 */
+  function openClearKdModal() {
+    openModal(`
+      <h3>清除全服玩家 KD</h3>
+      <p class="modal-sub">此操作不可恢复：所有玩家的 KD 与击杀数将清零（阵亡、游玩时长、简分保留）。</p>
+      <div class="modal-actions">
+        <button class="btn" data-close>取消</button>
+        <button class="btn" id="clearKdOk" disabled style="opacity:.55">请等待 3 秒…</button>
+      </div>`);
+    const btn = $('clearKdOk');
+    let left = 3;
+    const timer = setInterval(() => {
+      if (!document.body.contains(btn)) { clearInterval(timer); return; }
+      left -= 1;
+      if (left > 0) { btn.textContent = `请等待 ${left} 秒…`; }
+      else { clearInterval(timer); btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '确认清除全服 KD'; }
+    }, 1000);
+    btn.onclick = async () => {
+      if (btn.disabled) return;
+      clearInterval(timer);
+      btn.disabled = true; btn.textContent = '清除中…';
+      try {
+        const d = await api('/api/author/clear-kd', { method: 'POST', body: {} });
+        closeModal();
+        toast('已清除全服玩家 KD（共 ' + (d.count || 0) + ' 人）', 'ok');
+        renderAdmin();
+      } catch (e) {
+        toast(e.message || '清除失败', 'bad');
+        btn.disabled = false; btn.textContent = '确认清除全服 KD';
+      }
+    };
+  }
+
   function openReportDialog(targetId, name) {
-    const reasons = ['语言侮辱骚扰', '使用第三方工具', '其他'];
+    const reasons = ['语言侮辱骚扰', '使用第三方工具', '语音举报', '其他'];
     openModal(`
       <h3>举报 ${esc(name)}</h3>
-      <p class="modal-sub">仅作者/管理员可见，30 分钟内多人举报将生成工单</p>
+      <p class="modal-sub">30 分钟内多人举报将生成工单；管理员可在邮箱中查看处理</p>
       <label class="fld"><span>举报原因</span>
         <select id="rpReason">${reasons.map(r => `<option>${r}</option>`).join('')}</select>
       </label>
+      <div class="hint" id="rpVoiceHint" style="display:none;margin:4px 0 8px">选择「语音举报」后，系统会自动获取被举报玩家游戏端最近 1 分钟的麦克风语音并发送到管理员邮箱；管理员听完后判定是否属实（超过 2 名管理员确认属实才处罚）。</div>
       <label class="fld"><span>补充说明（选择"其他"时必填）</span>
         <textarea id="rpDetail" rows="3" placeholder="描述具体情况"></textarea>
       </label>
       <button class="btn" id="rpSend">提交举报</button>
     `);
+    const reasonSel = $('rpReason');
+    const syncVoiceHint = () => { const h = $('rpVoiceHint'); if (h) h.style.display = reasonSel.value === '语音举报' ? '' : 'none'; };
+    reasonSel.onchange = syncVoiceHint;
+    syncVoiceHint();
     $('rpSend').onclick = async () => {
       try {
-        await api('/api/reports', { method: 'POST', body: { targetId, reason: $('rpReason').value, detail: $('rpDetail').value.trim() } });
-        closeModal(); toast('举报已提交', 'ok');
+        const d = await api('/api/reports', { method: 'POST', body: { targetId, reason: reasonSel.value, detail: $('rpDetail').value.trim() } });
+        closeModal();
+        if (d && d.voice) toast('语音举报已提交：正在获取被举报玩家最近 1 分钟语音并发送到管理员邮箱', 'ok');
+        else toast(d && d.escalated ? '举报已提交，已生成待处理工单' : '举报已提交', 'ok');
       } catch (e) { toast(e.message, 'bad'); }
     };
+  }
+
+  /* 第三十四轮：语音举报渲染 + 管理员判定（属实 / 无违规）。 */
+  async function loadVoiceReportInto(el, vrid) {
+    if (!el || !vrid) return;
+    let d;
+    try { d = await api('/api/voice-reports/' + encodeURIComponent(vrid)); }
+    catch (e) { el.innerHTML = `<div class="hint">${esc(e.message || '语音举报不存在或已删除')}</div>`; return; }
+    const r = d.report;
+    let audioHtml = '';
+    if (r.audio) {
+      audioHtml = `<audio controls preload="metadata" style="width:100%;margin-top:8px" src="data:audio/wav;base64,${r.audio}"></audio>
+        <div class="hint" style="margin-top:2px">语音时长约 ${Number(r.seconds || 0).toFixed(1)} 秒（被举报玩家最近 1 分钟）</div>`;
+    } else if (r.uploadState === 'empty') {
+      audioHtml = '<div class="hint" style="margin-top:8px">未获取到语音：被举报玩家当时未开启麦克风或没有说话。</div>';
+    } else {
+      audioHtml = '<div class="hint" style="margin-top:8px">等待被举报玩家游戏端上传最近 1 分钟语音…（需其游戏在线并开启麦克风说话）</div>';
+    }
+    let actionsHtml = '';
+    if (r.status === 'done') {
+      actionsHtml = `<div class="hint" style="margin-top:8px">已超过 2 名管理员确认属实并处理：被举报玩家信誉分 -2、语音禁言 2 小时，已发送开屏警告。</div>`;
+    } else {
+      actionsHtml = `<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+          <button class="mini" data-vvote="guilty" data-vrid="${esc(r.id)}" ${r.myVerdict === 'guilty' ? 'disabled' : ''}>${r.myVerdict === 'guilty' ? '已确认属实' : '属实'}</button>
+          <button class="mini red" data-vvote="innocent" data-vrid="${esc(r.id)}">无违规（删除该举报）</button>
+        </div>`;
+    }
+    el.innerHTML = `
+      <div class="glass panel" style="padding:10px;text-align:left;margin-bottom:6px">
+        <div style="font-size:12.5px;color:#c8d4ec;line-height:1.75">
+          <div><b>举报人：</b>${esc(r.reporter.nickname)}${r.reporter.account ? '（账号 ' + esc(r.reporter.account) + '）' : ''}${r.reporter.email ? ' · ' + esc(r.reporter.email) : ''}</div>
+          <div><b>被举报人：</b>${esc(r.target.nickname)}${r.target.account ? '（账号 ' + esc(r.target.account) + '）' : ''}${r.target.email ? ' · ' + esc(r.target.email) : ''} · 信誉分 ${r.target.reputation}</div>
+          <div><b>举报说明：</b>${esc(r.detail || '（无）')}</div>
+          <div><b>确认进度：</b>${r.confirmed} / ${r.required} 名管理员确认属实（超过 2 名才处罚）${r.status === 'done' ? ' · 已处理' : ' · 待处理'}</div>
+        </div>
+        ${audioHtml}
+        ${actionsHtml}
+      </div>`;
+    el.querySelectorAll('[data-vvote]').forEach(b => b.onclick = async () => {
+      const verdict = b.dataset.vvote;
+      if (verdict === 'innocent' && !confirm('确定判定该语音举报无违规？该举报信息会被删除。')) return;
+      b.disabled = true;
+      try {
+        const res = await api('/api/voice-reports/' + encodeURIComponent(vrid) + '/vote', { method: 'POST', body: { verdict } });
+        if (verdict === 'innocent') {
+          toast('已判定无违规，该语音举报已删除', 'ok');
+          el.innerHTML = '<div class="hint">管理员已判定无违规，此举报已删除。</div>';
+          pumpBadges();
+          return;
+        }
+        if (res.result === 'done') toast('已超过 2 名管理员确认属实：已扣除 2 信誉分、语音禁言 2 小时并发送开屏警告', 'ok');
+        else toast('已确认属实（' + res.confirmed + '/' + res.required + '），等待更多管理员确认', 'ok');
+        await loadVoiceReportInto(el, vrid);
+        pumpBadges();
+      } catch (e) { toast(e.message || '提交失败', 'bad'); b.disabled = false; }
+    });
   }
 
   function openAdminScreen(kind) {
