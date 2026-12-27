@@ -2047,7 +2047,8 @@
             ${isOwner ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">房间密码：${r.hasPassword ? '<b style="color:#eaf0fb">' + esc(r.password || '') + '</b>' : '未设置'}</div>` : ''}
           </div>
           ${isOwner ? `<button class="mini" data-roomact="rename" data-room="${esc(r.code)}">改名称</button>
-          <button class="mini" data-roomact="pwd" data-room="${esc(r.code)}">改密码</button>` : ''}
+          <button class="mini" data-roomact="pwd" data-room="${esc(r.code)}">改密码</button>
+          <button class="mini red" data-roomact="dissolve" data-room="${esc(r.code)}">解散房间</button>` : ''}
         </div>
         <div style="margin-top:8px">${roomMembersHtml(r, isOwner)}</div>
       </div>`;
@@ -2098,6 +2099,10 @@
           if (reason === null) return;
           await api('/api/game/rooms/' + encodeURIComponent(code) + '/report', { method: 'POST', body: { userId: uid, reason } });
           toast('已举报该玩家', 'ok');
+        } else if (act === 'dissolve') {
+          if (!confirm('确定解散该房间？房间内所有玩家都会被移出')) return;
+          await api('/api/game/rooms/' + encodeURIComponent(code) + '/dissolve', { method: 'POST' });
+          toast('房间已解散，已同步游戏端', 'ok');
         }
         renderRooms();
       } catch (e) { toast(e.message || '操作失败', 'bad'); }
