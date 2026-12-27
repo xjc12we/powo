@@ -481,14 +481,14 @@ function fmtDateCN(ts) {
 /* ================= 游戏版本控制（作者可配置） ================= */
 /* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
  * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
-const GAME_VERSION_DEFAULT = '0.5.2.5';
+const GAME_VERSION_DEFAULT = '0.5.2.7';
 function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   // 自动默认区间随游戏版本走：旧版自动写入的 0.4.2~0.4.2（或 0.4.3~0.4.3）升级到当前默认。
   if (db.settings.gameVersionMin === db.settings.gameVersionMax
-      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2', '0.5.2.3', '0.5.2.4'].includes(db.settings.gameVersionMin)
+      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2', '0.5.2.3', '0.5.2.4', '0.5.2.5'].includes(db.settings.gameVersionMin)
       && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
     db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
@@ -3210,7 +3210,7 @@ app.post('/api/game/login/start', (req, res) => {
 });
 
 /* 第三十四轮：确认登录的共用逻辑（手动确认 / 自动登录共用）。返回 { status, body }。 */
-function approveGameLoginFor(user, g) {
+function approveGameLoginFor(user, g, lenient = false) {
   // 作者在网页端设置了游戏版本区间：版本不符的登录码不能授权（网页与游戏都会提示）。
   const vcApprove = checkGameVersion(g.version);
   if (!vcApprove.ok) {
@@ -3233,7 +3233,10 @@ function approveGameLoginFor(user, g) {
       if (activeNow.sid === g.sessionId) {
         return { status: 200, body: { ok: true, nickname: user.nickname, sessionId: g.sessionId, muted: isUserMuted(user), already: true } };
       }
-      return { status: 409, body: { error: '此账号已被其他人登陆', message: '此账号已被其他人登陆', code: 'session_conflict', session: true } };
+      // 自动登录宽松模式：旧会话超过 8 秒没有活动（游戏已退出/后台）时允许直接顶替，不误报“已被其他人登陆”。
+      if (!lenient || Date.now() - Number(activeNow.lastSeen || 0) <= 8000) {
+        return { status: 409, body: { error: '此账号已被其他人登陆', message: '此账号已被其他人登陆', code: 'session_conflict', session: true } };
+      }
     }
   }
   if (user.banned) {
@@ -3242,7 +3245,7 @@ function approveGameLoginFor(user, g) {
   }
   // 同一账号同一时间只允许一个游戏在线会话（网页登录/管理操作不受影响）
   const active = activeGameSession(user.id);
-  if (active) {
+  if (active && (!lenient || Date.now() - Number(active.lastSeen || 0) <= 8000)) {
     rejectGameLogin(g, 'session_conflict', '此账号已被其他人登陆');
     return { status: 409, body: { error: '此账号已被其他人登陆', message: '此账号已被其他人登陆', code: 'session_conflict', session: true } };
   }
@@ -3299,7 +3302,8 @@ app.get('/api/game/login/pending', auth, (req, res) => {
   const latest = list.length ? list[list.length - 1] : null;
   // 第三十四轮：账号开启了「自动登录账号」时，收到游戏端待确认的登录请求直接自动确认。
   if (latest && req.user.autoGameLogin) {
-    const r = approveGameLoginFor(req.user, latest);
+    // 第三十六轮：自动确认用宽松会话检查（旧会话 8 秒无活动可被顶替），避免游戏重开后网页端自动确认失败。
+    const r = approveGameLoginFor(req.user, latest, true);
     if (r.status === 200) {
       return res.json({ ok: true, pending: null, autoApproved: { code: latest.code, nickname: r.body.nickname || req.user.nickname } });
     }
