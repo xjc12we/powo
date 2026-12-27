@@ -293,6 +293,7 @@ function meView(u) {
     tagColor: u.tagColor || '',
     tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
     hidden: !!u.hidden,
+    autoGameLogin: !!u.autoGameLogin,
     banned: !!u.banned,
     muted: isUserMuted(u),
     banReason: u.banReason || '',
@@ -585,7 +586,7 @@ function auth(req, res, next) {
   if (repOf(user) <= 2 && String(user.email || '').toLowerCase() !== ADMIN_EMAIL) {
     const p = req.path;
     const self = '/api/users/' + user.id;
-    const allowed = p === '/api/me' || p === '/api/me/warnings/read' || p === '/api/badges'
+    const allowed = p === '/api/me' || p === '/api/me/warnings/read' || p === '/api/me/auto-login' || p === '/api/badges'
       || p === self || p === '/api/announcements' || p.startsWith('/api/announcements/')
       || p === '/api/mails' || p.startsWith('/api/mails/') || p === '/api/settings'
       || p.startsWith('/api/game/login/');
@@ -964,6 +965,13 @@ app.post('/api/me/nickname', auth, (req, res) => {
 /* 资料可见性 */
 app.post('/api/me/visibility', auth, (req, res) => {
   req.user.hidden = !!(req.body || {}).hidden;
+  saveDB();
+  res.json({ ok: true, user: meView(req.user) });
+});
+
+/* 第三十四轮：自动登录开关 —— 开启后网页端收到游戏端的登录请求会自动确认登录。 */
+app.post('/api/me/auto-login', auth, (req, res) => {
+  req.user.autoGameLogin = !!(req.body || {}).enabled;
   saveDB();
   res.json({ ok: true, user: meView(req.user) });
 });
@@ -2971,6 +2979,55 @@ app.post('/api/game/login/start', (req, res) => {
   res.json({ ok: true, code, userId: user.id, nickname: user.nickname, version });
 });
 
+/* 第三十四轮：确认登录的共用逻辑（手动确认 / 自动登录共用）。返回 { status, body }。 */
+function approveGameLoginFor(user, g) {
+  // 作者在网页端设置了游戏版本区间：版本不符的登录码不能授权（网页与游戏都会提示）。
+  const vcApprove = checkGameVersion(g.version);
+  if (!vcApprove.ok) {
+    rejectGameLogin(g, 'version', gameVersionBlockMessage());
+    return { status: 403, body: { error: gameVersionBlockMessage(), message: gameVersionBlockMessage(), code: 'version' } };
+  }
+  // 账号密码方式发起的登录码绑定了账号：只有该账号可以确认或拒绝。
+  if (g.userId && g.userId !== user.id) {
+    return { status: 403, body: { error: '此登录码不属于当前账号，请用对应的网页账号确认', message: '此登录码不属于当前账号，请用对应的网页账号确认', code: 'wrong_account' } };
+  }
+  if (g.status === 'approved') {
+    // 同一个登录码：只有原账号可重试（例如上次授权后游戏没来得及取 token 且会话已超时）；
+    // 其他账号不能抢用已授权过的登录码；原账号已有在线会话时给精确的顶号提示。
+    if (g.userId !== user.id) {
+      return { status: 400, body: { error: '登录码已被使用，请在游戏内重新获取', code: 'code_used' } };
+    }
+    const activeNow = activeGameSession(user.id);
+    if (activeNow) {
+      // 同一个登录码已确认且该会话在线（多标签页 / 自动登录并发）：重复确认视为成功，不误报顶号。
+      if (activeNow.sid === g.sessionId) {
+        return { status: 200, body: { ok: true, nickname: user.nickname, sessionId: g.sessionId, muted: isUserMuted(user), already: true } };
+      }
+      return { status: 409, body: { error: '此账号已被其他人登陆', message: '此账号已被其他人登陆', code: 'session_conflict', session: true } };
+    }
+  }
+  if (user.banned) {
+    rejectGameLogin(g, 'banned', '此账号已被封禁');
+    return { status: 403, body: { error: '此账号已被封禁', message: '此账号已被封禁', code: 'banned', banned: true } };
+  }
+  // 同一账号同一时间只允许一个游戏在线会话（网页登录/管理操作不受影响）
+  const active = activeGameSession(user.id);
+  if (active) {
+    rejectGameLogin(g, 'session_conflict', '此账号已被其他人登陆');
+    return { status: 409, body: { error: '此账号已被其他人登陆', message: '此账号已被其他人登陆', code: 'session_conflict', session: true } };
+  }
+  const sid = startGameSession(user);
+  g.status = 'approved';
+  g.userId = user.id;
+  g.sessionId = sid;
+  g.token = signGameToken(user.id, sid);
+  g.reason = '';
+  g.message = '';
+  g.approvedAt = Date.now();
+  saveDB();
+  return { status: 200, body: { ok: true, nickname: user.nickname, sessionId: sid, muted: isUserMuted(user) } };
+}
+
 app.post('/api/game/login/approve', authAllowBanned, (req, res) => {
   if (!Array.isArray(db.gameLogins)) return res.status(404).json({ error: '登录码无效' });
   const code = String((req.body || {}).code || '');
@@ -2978,46 +3035,8 @@ app.post('/api/game/login/approve', authAllowBanned, (req, res) => {
   if (!g || Date.now() - g.createdAt > 30 * 60 * 1000) {
     return res.status(404).json({ error: '登录码无效或已过期' });
   }
-  // 作者在网页端设置了游戏版本区间：版本不符的登录码不能授权（网页与游戏都会提示）。
-  const vcApprove = checkGameVersion(g.version);
-  if (!vcApprove.ok) {
-    rejectGameLogin(g, 'version', gameVersionBlockMessage());
-    return res.status(403).json({ error: gameVersionBlockMessage(), message: gameVersionBlockMessage(), code: 'version' });
-  }
-  // 账号密码方式发起的登录码绑定了账号：只有该账号可以确认或拒绝。
-  if (g.userId && g.userId !== req.user.id) {
-    return res.status(403).json({ error: '此登录码不属于当前账号，请用对应的网页账号确认', message: '此登录码不属于当前账号，请用对应的网页账号确认', code: 'wrong_account' });
-  }
-  if (g.status === 'approved') {
-    // 同一个登录码：只有原账号可重试（例如上次授权后游戏没来得及取 token 且会话已超时）；
-    // 其他账号不能抢用已授权过的登录码；原账号已有在线会话时给精确的顶号提示。
-    if (g.userId !== req.user.id) {
-      return res.status(400).json({ error: '登录码已被使用，请在游戏内重新获取', code: 'code_used' });
-    }
-    if (activeGameSession(req.user.id)) {
-      return res.status(409).json({ error: '此账号已被其他人登陆', message: '此账号已被其他人登陆', code: 'session_conflict', session: true });
-    }
-  }
-  if (req.user.banned) {
-    rejectGameLogin(g, 'banned', '此账号已被封禁');
-    return res.status(403).json({ error: '此账号已被封禁', message: '此账号已被封禁', code: 'banned', banned: true });
-  }
-  // 同一账号同一时间只允许一个游戏在线会话（网页登录/管理操作不受影响）
-  const active = activeGameSession(req.user.id);
-  if (active) {
-    rejectGameLogin(g, 'session_conflict', '此账号已被其他人登陆');
-    return res.status(409).json({ error: '此账号已被其他人登陆', message: '此账号已被其他人登陆', code: 'session_conflict', session: true });
-  }
-  const sid = startGameSession(req.user);
-  g.status = 'approved';
-  g.userId = req.user.id;
-  g.sessionId = sid;
-  g.token = signGameToken(req.user.id, sid);
-  g.reason = '';
-  g.message = '';
-  g.approvedAt = Date.now();
-  saveDB();
-  res.json({ ok: true, nickname: req.user.nickname, sessionId: sid, muted: isUserMuted(req.user) });
+  const r = approveGameLoginFor(req.user, g);
+  res.status(r.status).json(r.body);
 });
 
 /* 网页端确认登录时点「拒绝」：把登录码标为 rejected，游戏端据此提示被拒绝。 */
@@ -3048,6 +3067,14 @@ app.get('/api/game/login/pending', auth, (req, res) => {
   const list = (db.gameLogins || []).filter(g => g && g.userId === req.user.id && g.status === 'pending'
     && now - Number(g.createdAt || 0) < 30 * 60 * 1000);
   const latest = list.length ? list[list.length - 1] : null;
+  // 第三十四轮：账号开启了「自动登录账号」时，收到游戏端待确认的登录请求直接自动确认。
+  if (latest && req.user.autoGameLogin) {
+    const r = approveGameLoginFor(req.user, latest);
+    if (r.status === 200) {
+      return res.json({ ok: true, pending: null, autoApproved: { code: latest.code, nickname: r.body.nickname || req.user.nickname } });
+    }
+    return res.json({ ok: true, pending: null, autoApproved: null, autoError: r.body.error || '自动登录失败' });
+  }
   res.json({ ok: true, pending: latest ? { code: latest.code, createdAt: latest.createdAt, version: latest.version || '' } : null });
 });
 
