@@ -2095,6 +2095,9 @@ function ensureSocial() {
     const ids = new Set(vstale.map(v => v.id));
     db.voiceReports = db.voiceReports.filter(v => !ids.has(v.id));
     db.mails = db.mails.filter(m => !(m.reportId && ids.has(m.reportId)));
+    for (const u of db.users) {
+      if (u.voiceUploadRequest && ids.has(u.voiceUploadRequest.reportId)) u.voiceUploadRequest = null;
+    }
     saveDB();
   }
   // 已受理工单 3 天后自动删除
@@ -2234,7 +2237,13 @@ app.post('/api/game/voice-upload', gameAuth, (req, res) => {
   const b = req.body || {};
   const rid = String(b.reportId || '');
   const v = db.voiceReports.find(x => x.id === rid && x.targetId === req.user.id && x.status === 'pending');
-  if (!v) return res.status(404).json({ error: '语音举报不存在或已处理' });
+  if (!v) {
+    if (req.user.voiceUploadRequest && req.user.voiceUploadRequest.reportId === rid) {
+      req.user.voiceUploadRequest = null;
+      saveDB();
+    }
+    return res.status(404).json({ error: '语音举报不存在或已处理' });
+  }
   const audio = String(b.audio || '');
   if (audio.length > 4 * 1024 * 1024) return res.status(413).json({ error: '语音太大' });
   v.audio = audio;
@@ -2295,6 +2304,7 @@ app.post('/api/voice-reports/:id/vote', auth, adminOnly, (req, res) => {
         id: crypto.randomBytes(6).toString('hex'), force: true, read: false, from: '管理员', time: Date.now(),
         text: '经管理员核实，你的语音聊天存在违规（语音举报）：信誉分 -2，语音禁言 2 小时。文字聊天不受影响。'
       });
+      if (tgt.voiceUploadRequest && tgt.voiceUploadRequest.reportId === v.id) tgt.voiceUploadRequest = null;
     }
     v.status = 'done';
     v.handledAt = Date.now();
