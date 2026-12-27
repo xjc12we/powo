@@ -2808,13 +2808,21 @@ app.post('/api/game/rooms/:code/join', auth, (req, res) => {
   if (!r) return res.status(404).json({ error: '房间不存在或已关闭' });
   const pwd = String((req.body || {}).password || '');
   if (r.password && pwd !== r.password) return res.status(403).json({ error: '房间密码错误', code: 'bad_password' });
-  // 第三十三轮：只能加入一个房间 —— 加入新房间时把自己的名字从其它已加入房间中移除。
+  // 第三十三轮：只能加入一个房间 —— 加入新房间时退出其它已加入房间；
+  // 若自己正是别的房间房主，则自动解散那个房间（一个玩家同时只在一个房间里）。
+  const nowJ = Date.now();
   for (const k of Object.keys(rooms)) {
     if (k === r.code) continue;
     const rr = rooms[k];
-    if (!rr || !Array.isArray(rr.players)) continue;
-    if (rr.hostId === req.user.id) continue;
-    rr.players = rr.players.filter(p => String(p.id) !== req.user.id);
+    if (!rr) continue;
+    if (rr.hostId === req.user.id) {
+      rr.dissolved = true;
+      rr.dissolvedAt = nowJ;
+      rr.players = [];
+      rr.updatedAt = nowJ;
+      continue;
+    }
+    if (Array.isArray(rr.players)) rr.players = rr.players.filter(p => String(p.id) !== req.user.id);
   }
   if (r.hostId !== req.user.id) {
     const players = Array.isArray(r.players) ? r.players : (r.players = []);
