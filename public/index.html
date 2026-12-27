@@ -1721,10 +1721,24 @@
     if (!code || !state.token) return;
     // 第二十三轮：不再自动同意——先弹「是否确认登录」，确认才授权，拒绝就把登录码标为 rejected（游戏端会提示被拒绝）。
     if (window.__gameLoginPrompt === code) return;
-    promptGameLogin(code, () => {
+    const cleanUrl = () => {
       params.delete('gamecode');
       history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params.toString() : ''));
-    });
+    };
+    // 第三十四轮：账号开启「自动登录账号」时直接确认登录，不再弹确认框。
+    if (state.me && state.me.autoGameLogin) {
+      window.__gameLoginPrompt = code;
+      try {
+        const d = await api('/api/game/login/approve', { method: 'POST', body: { code } });
+        toast('已自动确认游戏登录：' + (d.nickname || (state.me && state.me.nickname) || ''), 'ok');
+      } catch (e) {
+        toast(e.message || '自动登录失败', 'bad');
+      }
+      window.__gameLoginPrompt = '';
+      cleanUrl();
+      return;
+    }
+    promptGameLogin(code, cleanUrl);
   }
 
   /* 第二十六轮：弹出「是否确认登录游戏」弹窗（URL gamecode 流程与账号密码登录的 pending 轮询共用）。 */
@@ -1763,12 +1777,27 @@
 
   /* 第二十六轮：轮询当前账号是否有等待确认的游戏登录请求（游戏端输入账号密码后发起）。 */
   let pendingGameLoginTimer = null;
+  let lastAutoApprovedCode = '';
   async function pollPendingGameLogin() {
     if (!state.token || !state.me) return;
     if (window.__gameLoginPrompt) return;
     try {
       const d = await api('/api/game/login/pending');
-      if (!d || !d.pending || !d.pending.code) return;
+      if (!d) return;
+      // 第三十四轮：账号开启「自动登录账号」时，服务端已自动确认登录，这里只做提示。
+      if (d.autoApproved && d.autoApproved.code) {
+        const code = String(d.autoApproved.code);
+        if (code !== lastAutoApprovedCode) {
+          lastAutoApprovedCode = code;
+          toast('已自动确认游戏登录：' + (d.autoApproved.nickname || (state.me && state.me.nickname) || ''), 'ok');
+        }
+        return;
+      }
+      if (d.autoError) {
+        toast('自动登录失败：' + d.autoError, 'bad');
+        return;
+      }
+      if (!d.pending || !d.pending.code) return;
       if (window.__gameLoginPrompt) return;
       promptGameLogin(String(d.pending.code));
     } catch (e) {}
@@ -2557,6 +2586,16 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
         </div>
       </div>
 
+      <div class="glass panel">
+        <div class="switch-row">
+          <div>
+            <div class="row-title">自动登录账号</div>
+            <div class="row-desc">开启后，网页端收到游戏端的登录请求会自动确认登录账号（无需再点确认）</div>
+          </div>
+          <button class="switch ${me.autoGameLogin ? 'on' : ''}" id="autoLoginSwitch" aria-label="切换自动登录账号"></button>
+        </div>
+      </div>
+
       ${state.me.email === '3546710072@qq.com' ? `
       <div class="glass panel">
         <div class="row" style="cursor:pointer" id="authorGroupsRow">
@@ -2609,6 +2648,20 @@ ${me.email === '3546710072@qq.com' ? `<div class="glass panel" id="gameVersionPa
         toast(nextHidden ? '已关闭资料对外可见' : '已开启资料对外可见', 'ok');
       } catch (err) {
         toast(err.message, 'bad');
+        renderProfile();
+      }
+    });
+
+    const als = $('autoLoginSwitch');
+    if (als) als.addEventListener('click', async () => {
+      const next = !state.me.autoGameLogin;
+      als.classList.toggle('on', next);
+      try {
+        const data = await api('/api/me/auto-login', { method: 'POST', body: { enabled: next } });
+        state.me = data.user;
+        toast(next ? '已开启自动登录：游戏端登录请求会自动确认' : '已关闭自动登录', 'ok');
+      } catch (err) {
+        toast(err.message || '设置失败', 'bad');
         renderProfile();
       }
     });
