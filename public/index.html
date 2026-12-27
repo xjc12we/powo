@@ -858,6 +858,9 @@
     const root = $('modalRoot');
     root.classList.remove('show');
     root.innerHTML = '';
+    // 第三十六轮：关闭弹窗（点遮罩/返回键/其他按钮）时一并清除游戏登录确认标记，
+    // 否则 pollPendingGameLogin 会永远以为确认框还开着，导致网页端不再自动确认登录。
+    window.__gameLoginPrompt = '';
   }
 
   document.querySelectorAll('.eye').forEach(btn => {
@@ -1571,7 +1574,13 @@
     checkSplash();
     checkRepWarning();
     approveGameLogin();
+    // 第三十六轮：开启「自动登录账号」的账号进入网页后立即查一次待确认登录，不用等 2.5 秒轮询。
+    if (state.me && state.me.autoGameLogin) pollPendingGameLogin();
   }
+  // 浏览器后台标签页计时器会被降频：切回网页时立刻查一次待确认登录，保证自动确认及时。
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollPendingGameLogin();
+  });
 
   /* 实时同步：游戏端上报的 KD/时长/简分、禁言/封禁/游戏在线状态每 5 秒刷新 */
   let liveTimer = null;
@@ -1780,6 +1789,8 @@
   let lastAutoApprovedCode = '';
   async function pollPendingGameLogin() {
     if (!state.token || !state.me) return;
+    // 确认框已被其他弹窗顶掉/关掉时补清标记，避免自动确认被永久卡住。
+    if (window.__gameLoginPrompt && !document.getElementById('glOk')) window.__gameLoginPrompt = '';
     if (window.__gameLoginPrompt) return;
     try {
       const d = await api('/api/game/login/pending');
