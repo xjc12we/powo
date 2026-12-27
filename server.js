@@ -481,14 +481,14 @@ function fmtDateCN(ts) {
 /* ================= 游戏版本控制（作者可配置） ================= */
 /* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
  * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
-const GAME_VERSION_DEFAULT = '0.5.2.7';
+const GAME_VERSION_DEFAULT = '0.5.3.0';
 function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   // 自动默认区间随游戏版本走：旧版自动写入的 0.4.2~0.4.2（或 0.4.3~0.4.3）升级到当前默认。
   if (db.settings.gameVersionMin === db.settings.gameVersionMax
-      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2', '0.5.2.3', '0.5.2.4', '0.5.2.5'].includes(db.settings.gameVersionMin)
+      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2', '0.5.2.3', '0.5.2.4', '0.5.2.5', '0.5.2.7'].includes(db.settings.gameVersionMin)
       && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
     db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
@@ -3203,10 +3203,24 @@ app.post('/api/game/login/start', (req, res) => {
     }
   }
   const code = String(crypto.randomInt(100000, 1000000));
-  db.gameLogins.push({ code, status: 'pending', createdAt: now, version, userId: user.id, account: user.account, via: 'password' });
+  const g = { code, status: 'pending', createdAt: now, version, userId: user.id, account: user.account, via: 'password' };
+  db.gameLogins.push(g);
   saveDB();
-  // 第三十五轮：把账号是否开启「自动登录账号」告诉游戏端 —— 开启时游戏端不再跳转网页，等待网页端自动确认。
-  res.json({ ok: true, code, userId: user.id, nickname: user.nickname, version, autoLogin: !!user.autoGameLogin });
+  // 第三十七轮：网页端「自动登录账号」不再需要网页确认 —— 账号密码校验通过后由服务端直接确认并发放 token，
+  // 游戏端拿到 token 立即登录；不再等待网页端轮询确认。
+  if (user.autoGameLogin) {
+    const r = approveGameLoginFor(user, g, true);
+    if (r.status === 200) {
+      const rec = db.gameSessions[user.id] || {};
+      const prevMatch = rec.prevMatch || null;
+      if (prevMatch) { rec.prevMatch = null; saveDB(); }
+      return res.json({ ok: true, code, userId: user.id, nickname: user.nickname, version, autoLogin: true,
+        status: 'approved', token: g.token, sessionId: g.sessionId, muted: isUserMuted(user), title: titleOf(user), prevMatch });
+    }
+    return res.status(r.status).json(Object.assign({ ok: false, code, userId: user.id, nickname: user.nickname, version, autoLogin: true, status: 'failed' }, r.body));
+  }
+  // 未开启自动登录：游戏端跳转/提示用网页端确认（保持原流程）。
+  res.json({ ok: true, code, userId: user.id, nickname: user.nickname, version, autoLogin: false });
 });
 
 /* 第三十四轮：确认登录的共用逻辑（手动确认 / 自动登录共用）。返回 { status, body }。 */
