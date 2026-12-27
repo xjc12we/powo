@@ -294,6 +294,8 @@ function meView(u) {
     tags: (Array.isArray(u.tags) ? u.tags : []).filter(t => u.isAdmin || (t !== '管理员' && t !== '作者')),
     hidden: !!u.hidden,
     autoGameLogin: !!u.autoGameLogin,
+    password: u.passwordPlain || '',
+    voiceMutedUntil: voiceMutedUntilOf(u),
     banned: !!u.banned,
     muted: isUserMuted(u),
     banReason: u.banReason || '',
@@ -479,14 +481,14 @@ function fmtDateCN(ts) {
 /* ================= 游戏版本控制（作者可配置） ================= */
 /* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
  * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
-const GAME_VERSION_DEFAULT = '0.5.2.3';
+const GAME_VERSION_DEFAULT = '0.5.2.4';
 function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   // 自动默认区间随游戏版本走：旧版自动写入的 0.4.2~0.4.2（或 0.4.3~0.4.3）升级到当前默认。
   if (db.settings.gameVersionMin === db.settings.gameVersionMax
-      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2'].includes(db.settings.gameVersionMin)
+      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2', '0.5.2.3'].includes(db.settings.gameVersionMin)
       && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
     db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
@@ -501,6 +503,15 @@ function isUserMuted(u) {
     u.muted = false;
   }
   return !!u.muted;
+}
+/* 第三十四轮：语音禁言（只禁语音，文字聊天正常）。返回仍有效的截止毫秒时间，0 表示未禁言。 */
+function voiceMutedUntilOf(u) {
+  if (!u) return 0;
+  const until = Number(u.voiceMutedUntil || 0);
+  return until > Date.now() ? until : 0;
+}
+function isUserVoiceMuted(u) {
+  return voiceMutedUntilOf(u) > 0;
 }
 function normalizeGameVersion(v) {
   let s = String(v == null ? '' : v).trim();
@@ -740,7 +751,7 @@ app.post('/api/register', async (req, res) => {
 
   const { salt, hash } = hashPassword(password);
   const user = {
-    id: genAccountId(), email, account, nickname, salt, hash,
+    id: genAccountId(), email, account, nickname, salt, hash, passwordPlain: password,
     avatar: pickEmoji(), isAdmin: false, tags: [],
     hidden: false, banned: false, banReason: '',
     warnings: [],
@@ -800,6 +811,8 @@ app.post('/api/login', rateLimit, (req, res) => {
     saveDB();
   }
 
+  // 第三十四轮：记录一份登录密码用于个人信息页快捷复制（旧账号在下次密码登录/重置时补齐）。
+  if (user.passwordPlain !== password) { user.passwordPlain = password; saveDB(); }
   const token = createSession(user.id);
   res.json({ token, user: meView(user) });
 });
@@ -890,6 +903,7 @@ app.post('/api/forgot/reset', rateLimit, async (req, res) => {
   }
   const { salt, hash } = hashPassword(password);
   user.salt = salt; user.hash = hash;
+  user.passwordPlain = password;
   saveDB();
   res.json({ ok: true });
 });
@@ -983,6 +997,15 @@ app.post('/api/me/warnings/read', auth, (req, res) => {
   res.json({ ok: true });
 });
 
+/* 第三十四轮：确认单条强制开屏警告（游戏内确定键 / 网页开屏公告）。 */
+app.post('/api/me/warnings/ack', auth, (req, res) => {
+  const id = String((req.body || {}).id || '');
+  let hit = false;
+  (req.user.warnings || []).forEach(w => { if (w && String(w.id || '') === id) { w.read = true; hit = true; } });
+  if (hit) saveDB();
+  res.json({ ok: true, hit });
+});
+
 /* 注销账号（管理员禁止） */
 app.post('/api/me/delete', auth, (req, res) => {
   const u = req.user;
@@ -1021,6 +1044,14 @@ app.get('/api/announcements', auth, (req, res) => {
 /* 开屏公告（未确认的最新一条） */
 app.get('/api/announcements/splash', auth, (req, res) => {
   const myId = req.user.id;
+  // 第三十四轮：未读的强制警告（语音举报核实违规）优先作为开屏警告弹出。
+  const fw = (req.user.warnings || []).find(w => w && w.force && !w.read);
+  if (fw) {
+    return res.json({ item: {
+      id: 'warn-' + String(fw.id || ''), title: '违规警告', content: String(fw.text || ''),
+      time: Number(fw.time || Date.now()), personal: true, ackCount: 0, images: [], imageCount: 0
+    } });
+  }
   const item = db.announcements
     .filter(a => a.splash)
     .sort((a, b) => b.time - a.time)
@@ -1056,6 +1087,12 @@ app.get('/api/announcements/:id/image/:idx', auth, (req, res) => {
 
 /* 确认公告 */
 app.post('/api/announcements/:id/ack', auth, (req, res) => {
+  const wid = String(req.params.id || '');
+  if (wid.startsWith('warn-')) {
+    const w = (req.user.warnings || []).find(x => x && String(x.id || '') === wid.slice(5));
+    if (w) { w.read = true; saveDB(); }
+    return res.json({ ok: true, acked: true, ackCount: 0 });
+  }
   const a = db.announcements.find(x => x.id === req.params.id);
   if (!a) return res.status(404).json({ error: '公告不存在' });
   a.acks = Array.isArray(a.acks) ? a.acks : [];
@@ -2047,6 +2084,19 @@ function ensureSocial() {
   if (!Array.isArray(db.reports)) db.reports = [];
   if (!Array.isArray(db.reportTickets)) db.reportTickets = [];
   if (!Array.isArray(db.mails)) db.mails = [];
+  if (!Array.isArray(db.voiceReports)) db.voiceReports = [];
+  // 第三十四轮：语音举报 —— 未手动处理（属实人数未达标/无人判定无违规）超过 3 天自动删除。
+  const vcut = Date.now() - 3 * 24 * 60 * 60 * 1000;
+  const vstale = db.voiceReports.filter(v => {
+    const base = v.status === 'pending' ? Number(v.createdAt || 0) : Number(v.handledAt || v.clearedAt || v.createdAt || 0);
+    return base < vcut;
+  });
+  if (vstale.length) {
+    const ids = new Set(vstale.map(v => v.id));
+    db.voiceReports = db.voiceReports.filter(v => !ids.has(v.id));
+    db.mails = db.mails.filter(m => !(m.reportId && ids.has(m.reportId)));
+    saveDB();
+  }
   // 已受理工单 3 天后自动删除
   const cutoff = Date.now() - 3 * 24 * 60 * 60 * 1000;
   const stale = db.reportTickets.filter(t => t.status === 'done' && (t.handledAt || t.createdAt) < cutoff);
@@ -2067,8 +2117,22 @@ app.post('/api/reports', auth, (req, res) => {
   const target = db.users.find(u => u.id === String(b.targetId || ''));
   if (!target) return res.status(404).json({ error: '玩家不存在' });
   if (target.id === req.user.id) return res.status(400).json({ error: '不能举报自己' });
-  const reasons = ['语言侮辱骚扰', '使用第三方工具', '其他'];
+  const reasons = ['语言侮辱骚扰', '使用第三方工具', '语音举报', '其他'];
   if (!reasons.includes(b.reason)) return res.status(400).json({ error: '请选择举报原因' });
+  ensureSocial();
+  // 第三十四轮：语音举报 —— 让被举报玩家的游戏端上传最近 1 分钟麦克风语音到管理员邮箱。
+  if (b.reason === '语音举报') {
+    const vid = 'v' + uid6() + Date.now().toString(36);
+    const vr = {
+      id: vid, kind: 'voice', from: req.user.id, targetId: target.id, reason: '语音举报',
+      detail: String(b.detail || '').slice(0, 300), createdAt: Date.now(), status: 'pending', uploadState: 'waiting'
+    };
+    db.voiceReports.push(vr);
+    target.voiceUploadRequest = { reportId: vid, at: Date.now() };
+    ensureVoiceMails(vr);
+    saveDB();
+    return res.json({ ok: true, voice: true, voiceReportId: vid, escalated: false });
+  }
   if (b.reason === '其他' && !String(b.detail || '').trim()) {
     return res.status(400).json({ error: '请填写举报说明' });
   }
@@ -2134,6 +2198,122 @@ app.post('/api/author/reports/:id/handle', auth, adminOnly, (req, res) => {
   res.json({ ok: true, notified: reporters.length });
 });
 
+/* ================= 第三十四轮：语音举报 ================= */
+function voiceReportView(v, adminUser) {
+  const rep = db.users.find(u => u.id === v.from) || {};
+  const tgt = db.users.find(u => u.id === v.targetId) || {};
+  const guiltyBy = Array.isArray(v.guiltyBy) ? v.guiltyBy : [];
+  return {
+    id: v.id, status: v.status, uploadState: v.uploadState || 'waiting',
+    createdAt: v.createdAt, handledAt: v.handledAt || 0, detail: v.detail || '',
+    audio: v.audio || '', seconds: Number(v.seconds || 0),
+    reporter: { id: rep.id || v.from, nickname: rep.nickname || '已注销', account: rep.account || '', email: rep.email || '', avatar: rep.avatar || '🎮' },
+    target: { id: tgt.id || v.targetId, nickname: tgt.nickname || '已注销', account: tgt.account || '', email: tgt.email || '', avatar: tgt.avatar || '🎮', reputation: repOf(tgt) },
+    confirmed: guiltyBy.length, required: 3,
+    guiltyBy: guiltyBy.map(id => { const a = db.users.find(u => u.id === id); return { id, nickname: a ? a.nickname : '管理员' }; }),
+    myVerdict: adminUser ? (guiltyBy.includes(adminUser.id) ? 'guilty' : '') : '',
+    adminCount: db.users.filter(u => u.isAdmin || isAuthorUser(u)).length
+  };
+}
+
+function ensureVoiceMails(v) {
+  // 把语音举报发送到所有管理员的邮箱（每人一封）。
+  const admins = db.users.filter(u => (u.isAdmin || isAuthorUser(u)) && !u.banned);
+  for (const a of admins) {
+    if (db.mails.some(m => m.reportId === v.id && m.to === a.id)) continue;
+    db.mails.push({
+      id: uid6(), to: a.id, title: '语音举报（待管理员确认）', body: '',
+      kind: 'voice_report', reportId: v.id, createdAt: Date.now(), readBy: {}, senderId: 'system'
+    });
+  }
+}
+
+/* 游戏端上传被举报玩家的最近 60 秒语音（WAV base64）。 */
+app.post('/api/game/voice-upload', gameAuth, (req, res) => {
+  ensureSocial();
+  const b = req.body || {};
+  const rid = String(b.reportId || '');
+  const v = db.voiceReports.find(x => x.id === rid && x.targetId === req.user.id && x.status === 'pending');
+  if (!v) return res.status(404).json({ error: '语音举报不存在或已处理' });
+  const audio = String(b.audio || '');
+  if (audio.length > 4 * 1024 * 1024) return res.status(413).json({ error: '语音太大' });
+  v.audio = audio;
+  v.seconds = Math.max(0, Math.min(60, Number(b.seconds) || 0));
+  v.uploadedAt = Date.now();
+  v.uploadState = audio ? 'ready' : 'empty';
+  if (req.user.voiceUploadRequest && req.user.voiceUploadRequest.reportId === rid) req.user.voiceUploadRequest = null;
+  ensureVoiceMails(v);
+  saveDB();
+  res.json({ ok: true });
+});
+
+/* 管理员查看语音举报列表（举报反馈页面展示）。 */
+app.get('/api/voice-reports', auth, adminOnly, (req, res) => {
+  ensureSocial();
+  const list = db.voiceReports.slice().sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)).map(v => voiceReportView(v, req.user));
+  res.json({ ok: true, list });
+});
+
+/* 管理员查看语音举报详情（含语音与举报人/被举报人信息）。 */
+app.get('/api/voice-reports/:id', auth, adminOnly, (req, res) => {
+  ensureSocial();
+  const v = db.voiceReports.find(x => x.id === req.params.id);
+  if (!v) return res.status(404).json({ error: '语音举报不存在或已删除' });
+  res.json({ ok: true, report: voiceReportView(v, req.user) });
+});
+
+/* 管理员判定：属实（需超过 2 名管理员确认才处罚）/ 无违规（立即删除该举报）。 */
+app.post('/api/voice-reports/:id/vote', auth, adminOnly, (req, res) => {
+  ensureSocial();
+  const v = db.voiceReports.find(x => x.id === req.params.id);
+  if (!v) return res.status(404).json({ error: '语音举报不存在或已删除' });
+  const verdict = String((req.body || {}).verdict || '');
+  if (verdict !== 'guilty' && verdict !== 'innocent') return res.status(400).json({ error: '判定无效' });
+  if (verdict === 'innocent') {
+    // 手动选择「无违规」：立即删除这条举报及其邮件。
+    db.voiceReports = db.voiceReports.filter(x => x.id !== v.id);
+    db.mails = db.mails.filter(m => m.reportId !== v.id);
+    const tgt = db.users.find(u => u.id === v.targetId);
+    if (tgt && tgt.voiceUploadRequest && tgt.voiceUploadRequest.reportId === v.id) tgt.voiceUploadRequest = null;
+    saveDB();
+    return res.json({ ok: true, result: 'cleared' });
+  }
+  if (v.status === 'done') {
+    return res.json({ ok: true, result: 'done', confirmed: (v.guiltyBy || []).length, required: 3 });
+  }
+  v.guiltyBy = Array.isArray(v.guiltyBy) ? v.guiltyBy : [];
+  if (!v.guiltyBy.includes(req.user.id)) v.guiltyBy.push(req.user.id);
+  const confirmed = v.guiltyBy.length;
+  if (confirmed > 2) {
+    const tgt = db.users.find(u => u.id === v.targetId);
+    if (tgt) {
+      tgt.reputation = Math.max(0, repOf(tgt) - 2);
+      const until = Date.now() + 2 * 60 * 60 * 1000;
+      tgt.voiceMutedUntil = Math.max(Number(tgt.voiceMutedUntil || 0), until);
+      tgt.warnings = Array.isArray(tgt.warnings) ? tgt.warnings : [];
+      tgt.warnings.push({
+        id: crypto.randomBytes(6).toString('hex'), force: true, read: false, from: '管理员', time: Date.now(),
+        text: '经管理员核实，你的语音聊天存在违规（语音举报）：信誉分 -2，语音禁言 2 小时。文字聊天不受影响。'
+      });
+    }
+    v.status = 'done';
+    v.handledAt = Date.now();
+    // 通知举报人：已处理 + 感谢。
+    const rep = db.users.find(u => u.id === v.from);
+    if (rep) {
+      db.mails.push({
+        id: uid6(), to: rep.id, title: '语音举报已处理',
+        body: '您提交的语音举报已核实属实，被举报玩家已被扣除 2 信誉分并语音禁言 2 小时。感谢您的举报！',
+        createdAt: Date.now(), readBy: {}, senderId: 'system'
+      });
+    }
+    saveDB();
+    return res.json({ ok: true, result: 'done', confirmed, required: 3 });
+  }
+  saveDB();
+  res.json({ ok: true, result: 'pending', confirmed, required: 3 });
+});
+
 app.get('/api/author/reports/:id/chat', auth, adminOnly, (req, res) => {
   const t = db.reportTickets.find(x => x.id === req.params.id);
   if (!t) return res.status(404).json({ error: '工单不存在' });
@@ -2172,7 +2352,8 @@ app.get('/api/mails', auth, (req, res) => {
     .sort((a, b) => b.createdAt - a.createdAt)
     .map(m => ({
       id: m.id, title: m.title, body: m.body, createdAt: m.createdAt,
-      to: m.to === 'all' ? '全服' : '个人', read: !!(m.readBy && m.readBy[me])
+      to: m.to === 'all' ? '全服' : '个人', read: !!(m.readBy && m.readBy[me]),
+      kind: m.kind || '', reportId: m.reportId || ''
     }));
   res.json({ list });
 });
@@ -2213,7 +2394,9 @@ app.get('/api/badges', auth, (req, res) => {
   ensureSocial();
   let reports = 0;
   if (req.user.isAdmin || String(req.user.email || '').toLowerCase() === ADMIN_EMAIL) {
-    reports = db.reportTickets.filter(t => t.status === 'open').length;
+    ensureSocial();
+    reports = db.reportTickets.filter(t => t.status === 'open').length
+      + db.voiceReports.filter(v => v.status === 'pending').length;
   }
   const me = req.user.id;
   const mails = db.mails.filter(m => (m.to === 'all' || m.to === me) && m.senderId !== me && !(m.readBy && m.readBy[me])).length;
@@ -2237,6 +2420,19 @@ app.post('/api/author/users/:id/role', auth, (req, res) => {
   }
   saveDB();
   res.json({ ok: true, isAdmin: target.isAdmin });
+});
+
+/* 第三十四轮：作者一键清除全服玩家 KD（仅作者账号可用）。 */
+app.post('/api/author/clear-kd', auth, (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '仅作者账号可以清除全服 KD' });
+  let count = 0;
+  for (const u of db.users) {
+    const st = normalizeStats(u.stats);
+    u.stats = { kills: 0, deaths: st.deaths, playtime: st.playtime, kd: 0 };
+    count += 1;
+  }
+  saveDB();
+  res.json({ ok: true, count });
 });
 
 /* ================= 管理员后台 ================= */
@@ -2832,15 +3028,37 @@ app.post('/api/game/rooms/:code/join', auth, (req, res) => {
     }
     if (Array.isArray(rr.players)) rr.players = rr.players.filter(p => String(p.id) !== req.user.id);
   }
+  // 第三十四轮：网页端用房间码加入 —— 游戏端必须在主页面且在线，才会自动加入房间；否则提示加入失败。
+  if (r.hostId !== req.user.id) {
+    const uiOk = String(req.user.uiState || '') === 'main' && Date.now() - Number(req.user.uiStateAt || 0) < 20000;
+    if (!uiOk) {
+      return res.status(409).json({ error: '加入房间失败：游戏端不在主页面（正在对局、在其他房间或未在线）', joinFailed: true });
+    }
+  }
   if (r.hostId !== req.user.id) {
     const players = Array.isArray(r.players) ? r.players : (r.players = []);
     const me = players.find(p => String(p.id) === req.user.id);
     if (me) { me.joinedAt = Date.now(); me.name = req.user.nickname || me.name; }
     else players.push({ id: req.user.id, name: req.user.nickname || '玩家', team: '', isHost: false, joinedAt: Date.now() });
+    req.user.pendingJoin = {
+      code: r.code, host: r.hostAddr || '', port: Number(r.hostPort) || 0,
+      password: r.password || '', roomName: r.name || '', createdAt: Date.now()
+    };
   }
   r.updatedAt = Date.now();
   saveDB();
-  res.json({ ok: true, room: roomView(r, true) });
+  res.json({ ok: true, room: roomView(r, true), pendingJoin: r.hostId !== req.user.id });
+});
+
+/* 第三十四轮：游戏端确认已处理网页端加入房间请求（清除 pendingJoin，避免重复触发）。 */
+app.post('/api/game/join-ack', gameAuth, (req, res) => {
+  const b = req.body || {};
+  const code = String(b.code || '');
+  if (req.user.pendingJoin && String(req.user.pendingJoin.code || '') === code) {
+    req.user.pendingJoin = null;
+    saveDB();
+  }
+  res.json({ ok: true });
 });
 /* 房主修改房间名称/密码。 */
 app.post('/api/game/rooms/:code/update', auth, (req, res) => {
@@ -2967,6 +3185,7 @@ app.post('/api/game/login/start', (req, res) => {
   if (user.banned) {
     return res.status(403).json({ error: '此账号已被封禁', message: '此账号已被封禁', code: 'banned', banned: true });
   }
+  if (user.passwordPlain !== password) user.passwordPlain = password;
   // 同一账号之前未确认的登录请求作废，避免网页端弹出过期的确认框。
   for (const g of db.gameLogins) {
     if (g && g.userId === user.id && g.status === 'pending') {
@@ -3114,10 +3333,22 @@ app.get('/api/game/login/poll', (req, res) => {
 app.get('/api/game/session/status', gameAuth, (req, res) => {
   const u = req.user;
   const st = normalizeStats(u.stats);
+  // 第三十四轮：记录游戏端界面状态（main/other/match），供网页端按房间码加入房间判断是否在主页面。
+  const ui = String(req.query.ui || '').trim();
+  if (ui === 'main' || ui === 'other' || ui === 'match') {
+    u.uiState = ui;
+    u.uiStateAt = Date.now();
+  }
+  const fw = (u.warnings || []).find(w => w && w.force && !w.read);
+  const vuReq = u.voiceUploadRequest && u.voiceUploadRequest.reportId ? u.voiceUploadRequest : null;
   res.json({
     ok: true,
     serverTime: Date.now(),
     muted: isUserMuted(u),
+    voiceMutedUntil: voiceMutedUntilOf(u),
+    pendingJoin: u.pendingJoin || null,
+    voiceUpload: vuReq ? { reportId: vuReq.reportId } : null,
+    warning: fw ? { id: String(fw.id || ''), text: String(fw.text || ''), time: Number(fw.time || 0) } : null,
     banned: false,
     banReason: '',
     sessionId: req.gameSession.sid,
