@@ -478,14 +478,14 @@ function fmtDateCN(ts) {
 /* ================= 游戏版本控制（作者可配置） ================= */
 /* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
  * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
-const GAME_VERSION_DEFAULT = '0.5.1.2';
+const GAME_VERSION_DEFAULT = '0.5.2.3';
 function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   // 自动默认区间随游戏版本走：旧版自动写入的 0.4.2~0.4.2（或 0.4.3~0.4.3）升级到当前默认。
   if (db.settings.gameVersionMin === db.settings.gameVersionMax
-      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2'].includes(db.settings.gameVersionMin)
+      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2'].includes(db.settings.gameVersionMin)
       && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
     db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
@@ -2647,7 +2647,12 @@ function pruneRooms() {
   const now = Date.now();
   for (const code of Object.keys(rooms)) {
     const r = rooms[code];
-    if (!r || now - Number(r.updatedAt || 0) > 60000) delete rooms[code];
+    if (!r) { delete rooms[code]; continue; }
+    if (r.dissolved) {
+      if (now - Number(r.dissolvedAt || r.updatedAt || 0) > 30000) delete rooms[code];
+      continue;
+    }
+    if (now - Number(r.updatedAt || 0) > 60000) delete rooms[code];
   }
 }
 function roomView(r, includeSecret) {
@@ -2664,6 +2669,7 @@ function roomView(r, includeSecret) {
       id: String(p.id || ''), name: String(p.name || '玩家'), team: String(p.team || 'A'), isHost: !!p.isHost
     })),
     createdAt: Number(r.createdAt) || 0, updatedAt: Number(r.updatedAt) || 0,
+    dissolved: !!r.dissolved,
   };
 }
 /* 房主创建房间：注册到网页端（6 位房间码）。 */
@@ -2675,7 +2681,21 @@ app.post('/api/game/rooms', auth, (req, res) => {
   pruneRooms();
   const old = rooms[code];
   if (old && old.hostId && old.hostId !== req.user.id) return res.status(409).json({ error: '房间码已被占用，请重新创建' });
+  // 第三十三轮：每个玩家最多只能创建一个房间、只能加入一个房间。
+  // 创建新房间时自动解散此前自己创建的房间（留 30 秒墓碑，房间内成员会收到已解散提示）；并退出此前加入的别人的房间。
   const now = Date.now();
+  for (const k of Object.keys(rooms)) {
+    const rr = rooms[k];
+    if (!rr || k === code) continue;
+    if (rr.hostId === req.user.id) {
+      rr.dissolved = true;
+      rr.dissolvedAt = now;
+      rr.players = [];
+      rr.updatedAt = now;
+    } else if (Array.isArray(rr.players)) {
+      rr.players = rr.players.filter(p => String(p.id) !== req.user.id);
+    }
+  }
   const rawName = String(b.name || '').trim().slice(0, 24);
   rooms[code] = {
     code, name: rawName || ((req.user.nickname || '玩家') + '的房间'),
@@ -2698,6 +2718,7 @@ app.post('/api/game/rooms/:code/sync', auth, (req, res) => {
   const rooms = ensureRooms();
   pruneRooms();
   const r = rooms[String(req.params.code || '')];
+  if (r && r.dissolved) return res.status(410).json({ error: '房间已解散', dissolved: true });
   if (!r) return res.status(404).json({ error: '房间不存在或已关闭' });
   if (r.hostId !== req.user.id) return res.status(403).json({ error: '只有房主可以同步房间' });
   const b = req.body || {};
@@ -2740,6 +2761,20 @@ app.post('/api/game/rooms/:code/close', auth, (req, res) => {
   saveDB();
   res.json({ ok: true });
 });
+/* 第三十三轮：解散房间 —— 标记 dissolved，游戏端下次同步/查询知道房间已被解散并退出。 */
+app.post('/api/game/rooms/:code/dissolve', auth, (req, res) => {
+  const rooms = ensureRooms();
+  const r = rooms[String(req.params.code || '')];
+  if (!r) return res.json({ ok: true });
+  if (r.hostId !== req.user.id && !isAuthorUser(req.user)) return res.status(403).json({ error: '只有房主可以解散房间' });
+  r.dissolved = true;
+  r.dissolvedAt = Date.now();
+  // 保留 30 秒的“已解散”墓碑，让游戏端成员能收到提示后再清理。
+  r.players = [];
+  r.updatedAt = Date.now();
+  saveDB();
+  res.json({ ok: true });
+});
 /* 我的房间：已创建的（含房间密码）+ 已加入的。 */
 app.get('/api/game/rooms/mine', auth, (req, res) => {
   pruneRooms();
@@ -2748,6 +2783,7 @@ app.get('/api/game/rooms/mine', auth, (req, res) => {
   const created = [], joined = [];
   for (const code of Object.keys(rooms)) {
     const r = rooms[code];
+    if (r.dissolved) continue;
     if (r.hostId === uid) created.push(roomView(r, true));
     else if ((r.players || []).some(p => String(p.id) === uid)) joined.push(roomView(r, false));
   }
@@ -2759,6 +2795,7 @@ app.get('/api/game/rooms/mine', auth, (req, res) => {
 app.get('/api/game/rooms/:code', auth, (req, res) => {
   pruneRooms();
   const r = ensureRooms()[String(req.params.code || '')];
+  if (r && r.dissolved) return res.status(410).json({ error: '房间已解散', dissolved: true });
   if (!r) return res.status(404).json({ error: '房间不存在或已关闭' });
   res.json({ ok: true, room: roomView(r, false) });
 });
@@ -2767,9 +2804,18 @@ app.post('/api/game/rooms/:code/join', auth, (req, res) => {
   pruneRooms();
   const rooms = ensureRooms();
   const r = rooms[String(req.params.code || '')];
+  if (r && r.dissolved) return res.status(410).json({ error: '房间已解散', dissolved: true });
   if (!r) return res.status(404).json({ error: '房间不存在或已关闭' });
   const pwd = String((req.body || {}).password || '');
   if (r.password && pwd !== r.password) return res.status(403).json({ error: '房间密码错误', code: 'bad_password' });
+  // 第三十三轮：只能加入一个房间 —— 加入新房间时把自己的名字从其它已加入房间中移除。
+  for (const k of Object.keys(rooms)) {
+    if (k === r.code) continue;
+    const rr = rooms[k];
+    if (!rr || !Array.isArray(rr.players)) continue;
+    if (rr.hostId === req.user.id) continue;
+    rr.players = rr.players.filter(p => String(p.id) !== req.user.id);
+  }
   if (r.hostId !== req.user.id) {
     const players = Array.isArray(r.players) ? r.players : (r.players = []);
     const me = players.find(p => String(p.id) === req.user.id);
