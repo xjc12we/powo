@@ -481,7 +481,7 @@ function fmtDateCN(ts) {
 /* ================= 游戏版本控制（作者可配置） ================= */
 /* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
  * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
-const GAME_VERSION_DEFAULT = '0.5.3.2'; // 0.5.3.2 版本闸门（触发重新部署）
+const GAME_VERSION_DEFAULT = '0.5.2.4'; // 0.5.2.4 版本闸门（触发重新部署）
 function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
@@ -490,7 +490,8 @@ function gameVersionSettings() {
   const OLD_DEFAULTS = ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2', '0.5.2.3', '0.5.2.4', '0.5.2.5', '0.5.2.7', '0.5.3.0', '0.5.3.1', '0.5.3.2'];
   if (db.settings.gameVersionMin === db.settings.gameVersionMax
       && OLD_DEFAULTS.includes(db.settings.gameVersionMin)
-      && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
+      && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin
+      && cmpGameVersion(GAME_VERSION_DEFAULT, db.settings.gameVersionMin) > 0) {
     db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   }
@@ -502,6 +503,14 @@ function gameVersionSettings() {
       && cmpGameVersion(GAME_VERSION_DEFAULT, db.settings.gameVersionMax) > 0
       && cmpGameVersion(db.settings.gameVersionMin, GAME_VERSION_DEFAULT) <= 0) {
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
+  }
+  // 第三十九轮：本次版本号 0.5.2.4（版本号回退命名）：旧区间下限高于当前默认时把下限降为当前默认，
+  // 上限保持不变（0.5.3.2 等旧版客户端仍可登录，避免装旧包的用户被闸门拦住）。
+  if (db.settings.gameVersionMin && db.settings.gameVersionMax
+      && OLD_DEFAULTS.includes(db.settings.gameVersionMin)
+      && OLD_DEFAULTS.includes(db.settings.gameVersionMax)
+      && cmpGameVersion(GAME_VERSION_DEFAULT, db.settings.gameVersionMin) < 0) {
+    db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   }
   return { min: db.settings.gameVersionMin, max: db.settings.gameVersionMax };
 }
@@ -3669,6 +3678,156 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: '服务器内部错误' });
 });
 
+
+/* ================= 第三十九轮：网页端远程联机 WebSocket 中继 ================= */
+/* 房主与房客都连到 /ws/relay?room=CODE&host=1|0（wss），中继按目标 peer 转发 MultiplayerAPI 数据包。
+ * 协议：文本 I|<id> 欢迎；二进制 [0x01][target:u32][channel:u8][mode:u8][payload] 上行；
+ *       [0x02][sender:u32][channel:u8][mode:u8][payload] 下行；[0x04][id] 断开；[0x05][id] 新成员；[0x08][id] 踢出。 */
+const GAME_RELAY_WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+function gameRelayFrame(opcode, payload) {
+  const len = payload.length;
+  let head;
+  if (len < 126) { head = Buffer.from([0x80 | opcode, len]); }
+  else if (len < 65536) { head = Buffer.alloc(4); head[0] = 0x80 | opcode; head[1] = 126; head.writeUInt16BE(len, 2); }
+  else { head = Buffer.alloc(10); head[0] = 0x80 | opcode; head[1] = 127; head.writeUInt32BE(0, 2); head.writeUInt32BE(len, 6); }
+  return Buffer.concat([head, payload]);
+}
+function gameRelaySend(sock, opcode, payload) {
+  if (!sock || sock.destroyed) return;
+  try { sock.write(gameRelayFrame(opcode, payload)); } catch (e) {}
+}
+function gameRelayCtrl(type, id) {
+  const b = Buffer.alloc(5);
+  b[0] = type; b.writeUInt32BE(id >>> 0, 1);
+  return b;
+}
+const gameRelayRooms = new Map();
+function gameRelayBroadcast(room, sender, channel, mode, payload, exceptSock) {
+  const head = Buffer.alloc(7);
+  head[0] = 0x02; head.writeUInt32BE(sender >>> 0, 1); head[5] = channel & 0xff; head[6] = mode & 0xff;
+  const frame = Buffer.concat([head, payload]);
+  for (const c of room.clients.values()) {
+    if (c === exceptSock) continue;
+    gameRelaySend(c, 2, frame);
+  }
+}
+function gameRelayCloseRoom(room) {
+  for (const c of room.clients.values()) {
+    try { gameRelaySend(c, 8, Buffer.from([0x03, 0xe8])); } catch (e) {}
+    try { c.end(); } catch (e) {}
+  }
+  room.clients.clear(); room.host = null;
+}
+function gameRelayUpgrade(req, socket, head) {
+  let u;
+  try { u = new URL(req.url, 'http://localhost'); } catch (e) { return false; }
+  if (u.pathname !== '/ws/relay') return false;
+  const code = String(u.searchParams.get('room') || '').replace(/[^0-9A-Za-z]/g, '').slice(0, 12);
+  const isHost = u.searchParams.get('host') === '1';
+  const key = req.headers['sec-websocket-key'];
+  if (!key || !code) { socket.destroy(); return true; }
+  const accept = crypto.createHash('sha1').update(key + GAME_RELAY_WS_GUID).digest('base64');
+  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
+  socket.setNoDelay(true);
+  let room = gameRelayRooms.get(code);
+  if (!room) { room = { host: null, clients: new Map(), nextId: 2 }; gameRelayRooms.set(code, room); }
+  let id;
+  if (isHost) {
+    if (room.host && !room.host.destroyed) { try { room.host.destroy(); } catch (e) {} }
+    room.host = socket; id = 1; room.clients.set(1, socket);
+  } else {
+    if (!room.host || room.host.destroyed) {
+      gameRelaySend(socket, 1, Buffer.from('E|no_host'));
+      setTimeout(() => { try { socket.end(); } catch (e) {} }, 80);
+      return true;
+    }
+    if (room.clients.size >= 16) {
+      gameRelaySend(socket, 1, Buffer.from('E|full'));
+      setTimeout(() => { try { socket.end(); } catch (e) {} }, 80);
+      return true;
+    }
+    id = room.nextId++;
+    if (room.nextId > 200) room.nextId = 2;
+    room.clients.set(id, socket);
+  }
+  gameRelaySend(socket, 1, Buffer.from('I|' + id));
+  if (isHost) {
+    for (const gid of room.clients.keys()) { if (gid !== 1) gameRelaySend(socket, 2, gameRelayCtrl(0x05, gid)); }
+  } else {
+    gameRelaySend(socket, 2, gameRelayCtrl(0x05, 1));
+    for (const [pid, sc] of room.clients) { if (pid !== id) gameRelaySend(sc, 2, gameRelayCtrl(0x05, id)); }
+  }
+  let buf = (head && head.length) ? Buffer.from(head) : Buffer.alloc(0);
+  let fragOp = 0; let fragParts = [];
+  const onData = (chunk) => {
+    if (chunk && chunk.length) buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 2) {
+      const b0 = buf[0], b1 = buf[1];
+      const fin = (b0 & 0x80) !== 0, op = b0 & 0x0f, masked = (b1 & 0x80) !== 0;
+      let len = b1 & 0x7f; let off = 2;
+      if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
+      else if (len === 127) { if (buf.length < 10) return; len = buf.readUInt32BE(6) + buf.readUInt32BE(2) * 4294967296; off = 10; }
+      let mask = null;
+      if (masked) { if (buf.length < off + 4) return; mask = buf.slice(off, off + 4); off += 4; }
+      if (buf.length < off + len) return;
+      let payload = buf.slice(off, off + len);
+      buf = buf.slice(off + len);
+      if (masked) { payload = Buffer.from(payload); for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3]; }
+      if (op === 0x9) { gameRelaySend(socket, 10, payload); continue; }
+      if (op === 0x8) { try { gameRelaySend(socket, 8, Buffer.from([0x03, 0xe8])); } catch (e) {} try { socket.end(); } catch (e) {} return; }
+      if (op === 0xa) continue;
+      let opcode = op;
+      if (op === 0x0) { fragParts.push(payload); if (!fin) continue; payload = Buffer.concat(fragParts); fragParts = []; opcode = fragOp; }
+      else if (!fin) { fragOp = op; fragParts = [payload]; continue; }
+      if (opcode === 0x1) continue;
+      if (opcode !== 0x2 || payload.length < 7) continue;
+      if (payload[0] === 1) {
+        const target = payload.readUInt32BE(1);
+        const channel = payload[5], mode = payload[6];
+        const data = payload.slice(7);
+        if (target === 0 || target === 1) {
+          if (id === 1) gameRelayBroadcast(room, 1, channel, mode, data, socket);
+          else if (room.host && !room.host.destroyed) gameRelayBroadcast(room, id, channel, mode, data, socket);
+        } else {
+          const dst = room.clients.get(target);
+          if (dst) gameRelayBroadcast({ clients: new Map([[target, dst]]) }, id, channel, mode, data, null);
+        }
+      } else if (payload[0] === 8 && id === 1 && payload.length >= 5) {
+        const kid = payload.readUInt32BE(1);
+        const ks = room.clients.get(kid);
+        if (ks) { room.clients.delete(kid); try { gameRelaySend(ks, 8, Buffer.from([0x03, 0xe8])); ks.end(); } catch (e) {} for (const c of room.clients.values()) gameRelaySend(c, 2, gameRelayCtrl(0x04, kid)); }
+      }
+    }
+  };
+  socket.on('data', (chunk) => { try { onData(chunk); } catch (e) { console.error('[relay] data error', e && e.message); } });
+  const cleanup = () => {
+    if (room.clients.get(id) !== socket) return;
+    room.clients.delete(id);
+    if (id === 1) {
+      gameRelayCloseRoom(room);
+      setTimeout(() => { if (gameRelayRooms.get(code) === room && !room.host) gameRelayRooms.delete(code); }, 30000);
+    } else {
+      for (const c of room.clients.values()) gameRelaySend(c, 2, gameRelayCtrl(0x04, id));
+    }
+  };
+  socket.on('close', cleanup);
+  socket.on('error', cleanup);
+  if (buf.length) onData(null);
+  return true;
+}
+function attachGameRelay(httpServer) {
+  httpServer.on('upgrade', (req, socket, head) => {
+    if (!gameRelayUpgrade(req, socket, head)) { try { socket.destroy(); } catch (e) {} }
+  });
+  setInterval(() => {
+    for (const [code, room] of gameRelayRooms) {
+      if (!room.host || room.host.destroyed) {
+        if (!room.clients.size) gameRelayRooms.delete(code);
+      }
+    }
+  }, 60000).unref();
+}
+
 /* ================= 启动 ================= */
 (async () => {
   await loadDB();
@@ -3724,11 +3883,14 @@ app.use((err, req, res, next) => {
   if (statsMigrated) saveDB();
   ensureShop();
   ensureAdmin();
-  app.listen(PORT, () => {
-  console.log('');
-  console.log('  Nova Online 已启动 → http://localhost:' + PORT);
+  const httpServer = require('http').createServer(app);
+  attachGameRelay(httpServer);
+  httpServer.listen(PORT, () => {
+    console.log('');
+    console.log('  Nova Online 已启动 → http://localhost:' + PORT);
     console.log('  管理员：' + ADMIN_EMAIL + '（登录需邮箱验证码）');
     console.log('  存储：' + (useRedis ? 'Upstash Redis' : DB_FILE));
+    console.log('  远程联机中继：/ws/relay');
     console.log('');
   });
 })();
