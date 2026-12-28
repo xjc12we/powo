@@ -481,14 +481,14 @@ function fmtDateCN(ts) {
 /* ================= 游戏版本控制（作者可配置） ================= */
 /* db.settings.gameVersionMin / gameVersionMax：允许登录的游戏版本区间（含端点）。
  * 留空表示该端不限制。游戏登录时带版本号，不在区间内直接拒绝并提示“版本过低或者不支持”。 */
-const GAME_VERSION_DEFAULT = '0.5.3.1';
+const GAME_VERSION_DEFAULT = '0.5.3.2';
 function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   // 自动默认区间随游戏版本走：旧版自动写入的 0.4.2~0.4.2（或 0.4.3~0.4.3）升级到当前默认。
   if (db.settings.gameVersionMin === db.settings.gameVersionMax
-      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2', '0.5.2.3', '0.5.2.4', '0.5.2.5', '0.5.2.7', '0.5.3.0'].includes(db.settings.gameVersionMin)
+      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2', '0.5.2.3', '0.5.2.4', '0.5.2.5', '0.5.2.7', '0.5.3.0', '0.5.3.1'].includes(db.settings.gameVersionMin)
       && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
     db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
@@ -2866,7 +2866,9 @@ function pruneRooms() {
       if (now - Number(r.dissolvedAt || r.updatedAt || 0) > 30000) delete rooms[code];
       continue;
     }
-    if (now - Number(r.updatedAt || 0) > 60000) delete rooms[code];
+    // 第三十九轮：房主重连/网络抖动时 sync 可能中断几十秒，房间保留时间从 60 秒放宽到 180 秒，
+    // 避免网页端「找不到房间」（房主恢复后 sync 会立即刷新 updatedAt）。
+    if (now - Number(r.updatedAt || 0) > 180000) delete rooms[code];
   }
 }
 function roomView(r, includeSecret) {
@@ -3040,7 +3042,8 @@ app.post('/api/game/rooms/:code/join', auth, (req, res) => {
   }
   // 第三十四轮：网页端用房间码加入 —— 游戏端必须在主页面且在线，才会自动加入房间；否则提示加入失败。
   if (r.hostId !== req.user.id) {
-    const uiOk = String(req.user.uiState || '') === 'main' && Date.now() - Number(req.user.uiStateAt || 0) < 20000;
+    // 第三十九轮：游戏端轮询间隔 4 秒、失败退避后可能更久，把「在主页面」的有效期从 20 秒放宽到 60 秒。
+    const uiOk = String(req.user.uiState || '') === 'main' && Date.now() - Number(req.user.uiStateAt || 0) < 60000;
     if (!uiOk) {
       return res.status(409).json({ error: '加入房间失败：游戏端不在主页面（正在对局、在其他房间或未在线）', joinFailed: true });
     }
