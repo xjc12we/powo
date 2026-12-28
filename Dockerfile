@@ -8,8 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 python3
 WORKDIR /app
 
 # Node 依赖
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+COPY package.json ./
+RUN npm install --omit=dev --no-audit --no-fund
 
 # Python 依赖
 COPY requirements.txt ./
@@ -28,4 +28,4 @@ EXPOSE 3000
 EXPOSE 10000
 
 # 同时启动：OTP 服务（127.0.0.1:10000）+ Nova 主站（$PORT）
-CMD ["sh", "-c", "PORT=10000 python3 main.py & exec node server.js"]
+CMD ["sh", "-c", "gunicorn -w 1 -b 127.0.0.1:10000 main:app & exec node server.js"]
