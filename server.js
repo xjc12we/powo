@@ -486,11 +486,21 @@ function gameVersionSettings() {
   if (!db.settings || typeof db.settings !== 'object') db.settings = { chatCooldown: 3, msgMaxLen: 60 };
   if (typeof db.settings.gameVersionMin !== 'string') db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
   if (typeof db.settings.gameVersionMax !== 'string') db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
-  // 自动默认区间随游戏版本走：旧版自动写入的 0.4.2~0.4.2（或 0.4.3~0.4.3）升级到当前默认。
+  // 自动默认区间随游戏版本走：旧版写入的 0.4.2~0.4.2 等（min==max）升级到当前默认。
+  const OLD_DEFAULTS = ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2', '0.5.2.3', '0.5.2.4', '0.5.2.5', '0.5.2.7', '0.5.3.0', '0.5.3.1', '0.5.3.2'];
   if (db.settings.gameVersionMin === db.settings.gameVersionMax
-      && ['0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.5.0.1', '0.5.0.2', '0.5.1.2', '0.5.2.3', '0.5.2.4', '0.5.2.5', '0.5.2.7', '0.5.3.0', '0.5.3.1'].includes(db.settings.gameVersionMin)
+      && OLD_DEFAULTS.includes(db.settings.gameVersionMin)
       && GAME_VERSION_DEFAULT !== db.settings.gameVersionMin) {
     db.settings.gameVersionMin = GAME_VERSION_DEFAULT;
+    db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
+  }
+  // 第三十九轮：作者手动设的旧版区间（例如 0.5.3.0 ~ 0.5.3.1）在游戏出新版后自动把上限抬到当前版本，
+  // 下限保持不变；否则新版本客户端会被自己闸门拦成 “版本过低或者不支持”。
+  if (db.settings.gameVersionMin && db.settings.gameVersionMax
+      && db.settings.gameVersionMax !== GAME_VERSION_DEFAULT
+      && OLD_DEFAULTS.includes(db.settings.gameVersionMax)
+      && cmpGameVersion(GAME_VERSION_DEFAULT, db.settings.gameVersionMax) > 0
+      && cmpGameVersion(db.settings.gameVersionMin, GAME_VERSION_DEFAULT) <= 0) {
     db.settings.gameVersionMax = GAME_VERSION_DEFAULT;
   }
   return { min: db.settings.gameVersionMin, max: db.settings.gameVersionMax };
