@@ -28,4 +28,4 @@ EXPOSE 3000
 EXPOSE 10000
 
 # 同时启动：OTP 服务（127.0.0.1:10000）+ Nova 主站（$PORT）
-CMD ["sh", "-c", "python3 main.py & exec node server.js"]
+CMD ["sh", "-c", "PORT=10000 python3 main.py & exec node server.js"]
