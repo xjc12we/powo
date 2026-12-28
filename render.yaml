@@ -1,17 +1,16 @@
 services:
   - type: web
-    name: nova-otp
-    env: python
+    name: nova-web
+    runtime: docker
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn -w 1 -b 0.0.0.0:$PORT main:app
-    healthCheckPath: /
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/ping
     envVars:
-      - key: SMTP_USER
+      - key: UPSTASH_REDIS_REST_URL
         sync: false
-      - key: SMTP_PASS
+      - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
-      - key: RESEND_API_KEY
+      - key: SESSION_SECRET
         sync: false
-      - key: FROM_MAIL
-        value: onboarding@resend.dev
+      - key: CODES_VIEW_KEY
+        sync: false
