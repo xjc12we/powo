@@ -20,7 +20,6 @@ COPY server.js main.py ./
 COPY public ./public
 
 ENV NODE_ENV=production
-ENV PORT=3000
 ENV OTP_URL=http://127.0.0.1:10000
 ENV PYTHONUNBUFFERED=1
 
