@@ -954,6 +954,19 @@ app.post('/api/login', rateLimit, async (req, res) => {
 
   if (user.isAdmin) {
     const key = user.email.toLowerCase();
+    // 第四十七轮：邮件服务还没配好时，管理员验证码根本发不出去。
+    // 若仍强制验证码，就变成「要先登录才能配置邮件，但没配邮件就登录不了」的死锁 ——
+    // 所以此时先放行（账号密码已经校验过），让管理员进去把 Brevo Key 填上；
+    // 配好邮件服务后，管理员登录又恢复「必须邮箱验证码」。
+    const canSend = mailConfigured() || String(process.env.OTP_DEV || '') === '1';
+    if (!code && !canSend) {
+      if (user.passwordPlain !== password) { user.passwordPlain = password; saveDB(); }
+      return res.json({
+        token: createSession(user.id),
+        user: meView(user),
+        mailUnset: true
+      });
+    }
     if (!code) {
       // 第四十七轮：原来这里只生成 code 并 console.log，从没写过邮件 —— 所以管理员永远收不到。
       // 现在真发信（Brevo）；发送失败要如实告诉用户，而不是返回 needCode 让人空等。

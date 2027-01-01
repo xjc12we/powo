@@ -1362,6 +1362,7 @@
       pendingLogin = null;
       await enterMain();
       toast('登录成功，欢迎回来 ' + data.user.nickname, 'ok');
+      if (data.mailUnset) toast('验证码邮件还没配置，管理员请到「设置 → 验证码邮件」填写 Brevo Key', 'bad');
     } catch (err) {
       toast(err.message, 'bad');
     } finally {
