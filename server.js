@@ -706,6 +706,164 @@ function otpMarkSent(email) {
   saveDB();
 }
 
+/* ==========================================================
+ *  第四十七轮：验证码发信（不再依赖外部 OTP 服务的邮件配置）
+ * ----------------------------------------------------------
+ * 现状：同容器里 Flask 的 main.py 没有任何邮件服务环境变量时进入「调试模式」——
+ * 返回 ok:true + dev:true，验证码只写进服务器日志，邮件根本不发，网页却显示「已发送」。
+ * 另外管理员登录的验证码只生成在 db.adminCodes + console.log，从来没有真正发信。
+ * 现在统一由 Node 发信：管理员在「设置 → 验证码邮件」里填 Brevo API Key 和发件邮箱，
+ * 存在数据库 settings 里（不上传第三方代码库，不依赖重新部署改环境变量）。
+ * 未配置时明确报错「未配置邮件服务」，不再假装成功。
+ * ========================================================== */
+function mailCfg() {
+  if (!db.settings || typeof db.settings !== 'object') db.settings = {};
+  const m = (db.settings.mail && typeof db.settings.mail === 'object') ? db.settings.mail : {};
+  return {
+    brevoKey: String(m.brevoKey || process.env.BREVO_API_KEY || '').trim(),
+    fromMail: String(m.fromMail || process.env.FROM_MAIL || '').trim(),
+    fromName: String(m.fromName || '简 · 游戏账号中心').trim()
+  };
+}
+function mailConfigured() {
+  const c = mailCfg();
+  return !!(c.brevoKey && c.fromMail);
+}
+function otpCodeHtml(code, title) {
+  const t = title || '游戏验证码';
+  return '<div style="font-family:-apple-system,\'PingFang SC\',sans-serif;max-width:480px;margin:0 auto;padding:24px">'
+    + '<h2 style="margin:0 0 16px">' + t + '</h2>'
+    + '<p style="color:#444">您的验证码是：</p>'
+    + '<p style="font-size:32px;font-weight:700;letter-spacing:6px;color:#111;margin:8px 0 20px">' + code + '</p>'
+    + '<p style="color:#888;font-size:13px">5 分钟内有效，请勿泄露给他人。如非本人操作，请忽略此邮件。</p></div>';
+}
+/* 用 Brevo 事务邮件 API 发一封验证码邮件。失败抛错（带上游返回码/文案），由调用方转成用户提示。 */
+async function sendMailBrevo(to, code, title) {
+  const c = mailCfg();
+  if (!c.brevoKey) throw new Error('未配置 Brevo API Key');
+  if (!c.fromMail) throw new Error('未配置发件邮箱');
+  const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': c.brevoKey, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+    body: JSON.stringify({
+      sender: { email: c.fromMail, name: c.fromName || '简 · 游戏账号中心' },
+      to: [{ email: to }],
+      subject: title || '游戏验证码',
+      htmlContent: otpCodeHtml(code, title)
+    })
+  });
+  if (!r.ok) {
+    const txt = await r.text().catch(() => '');
+    let msg = txt.slice(0, 180);
+    try { const j = JSON.parse(txt); msg = j.message || j.error || msg; } catch (e) {}
+    throw new Error('Brevo ' + r.status + (msg ? '：' + msg : ''));
+  }
+  return true;
+}
+/* 生成 6 位码并真正发信。返回 { ok, msg }，调用方负责 otpMarkSent。 */
+async function otpIssueAndSend(email, title) {
+  const code = String(crypto.randomInt(100000, 1000000));
+  if (mailConfigured()) {
+    try {
+      await sendMailBrevo(email, code, title);
+      return { ok: true, code, msg: '验证码已发送' };
+    } catch (e) {
+      console.error('[Brevo] 发信失败：', String(e.message || e).slice(0, 200));
+      return { ok: false, code: '', msg: '邮件发送失败：' + String(e.message || e).slice(0, 160) };
+    }
+  }
+  // 没配邮件服务：不再对用户谎称已发送。只在管理员把 OTP_DEV=1 显式打开时才落库（调试用）。
+  if (String(process.env.OTP_DEV || '') === '1') {
+    console.log(`[DEV] ${email} => ${code}`);
+    return { ok: true, code, dev: true, msg: '调试模式：验证码只写入服务器日志' };
+  }
+  return { ok: false, code: '', msg: '未配置邮件服务，暂时发不了验证码（请管理员在网页「设置 → 验证码邮件」里填写 Brevo API Key 与发件邮箱）' };
+}
+
+
+/* 本地验证码仓库（存在数据库里，多实例/重启也不丢）。键 = 邮箱小写。 */
+function ensureOtpLocal() {
+  if (!db.otpLocal || typeof db.otpLocal !== 'object' || Array.isArray(db.otpLocal)) db.otpLocal = {};
+  return db.otpLocal;
+}
+function otpLocalPut(email, code) {
+  const store = ensureOtpLocal();
+  store[String(email || '').toLowerCase()] = { code: String(code), expire: Date.now() + 5 * 60 * 1000 };
+  const now = Date.now();
+  for (const k of Object.keys(store)) {
+    if (!store[k] || Number(store[k].expire || 0) < now) delete store[k];
+  }
+  saveDB();
+}
+function otpLocalTake(email) {
+  const store = ensureOtpLocal();
+  const k = String(email || '').toLowerCase();
+  const rec = store[k];
+  if (!rec) return null;
+  if (Number(rec.expire || 0) < Date.now()) { delete store[k]; return null; }
+  return rec;
+}
+
+/* 统一发码：优先 Node 自己用 Brevo 发（真发信）；没配邮件服务时再试同容器 OTP 服务。
+ * 若 OTP 服务回 dev:true（只写日志、不发信），也按失败返回，避免再出现「显示已发送却收不到」。 */
+async function otpSend(email, title) {
+  if (mailConfigured()) {
+    const r = await otpIssueAndSend(email, title);
+    if (!r.ok) return { ok: false, error: r.msg };
+    otpLocalPut(email, r.code);
+    return { ok: true, wait: Math.round(OTP_COOLDOWN_MS / 1000) };
+  }
+  // 下面是「没配置 Brevo」的分支
+  if (String(process.env.OTP_DEV || '') === '1') {
+    const r0 = await otpIssueAndSend(email, title);
+    if (r0.ok) { otpLocalPut(email, r0.code); return { ok: true, dev: true, wait: Math.round(OTP_COOLDOWN_MS / 1000) }; }
+    return { ok: false, error: r0.msg };
+  }
+  try {
+    const r = await fetch(OTP_URL + '/send_code', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) return { ok: false, error: data.msg || '验证码发送失败' };
+    if (data.dev) {
+      // 上游 OTP 服务没有任何邮件服务，只把码写进日志 —— 用户永远收不到。
+      return { ok: false, error: '邮件服务未配置，验证码发不出去（请管理员在网页「设置 → 验证码邮件」里填写 Brevo API Key 与发件邮箱）' };
+    }
+    return { ok: true, wait: Math.round(OTP_COOLDOWN_MS / 1000) };
+  } catch (e) {
+    console.error('[OTP] 发送失败：', e.message);
+    // OTP 服务连不上：再试一次 Node 自带的发信（配了 Brevo 会成功，OTP_DEV=1 也能成功）
+    const r2 = await otpIssueAndSend(email, title);
+    if (r2.ok) { otpLocalPut(email, r2.code); return { ok: true, dev: !!r2.dev, wait: Math.round(OTP_COOLDOWN_MS / 1000) }; }
+    return { ok: false, error: r2.msg || '验证码服务暂时不可用' };
+  }
+}
+
+/* 统一校验：先查 Node 本地码库（Brevo 发的码在这里），没有再去问 OTP 服务。 */
+async function otpVerify(email, code) {
+  const local = otpLocalTake(email);
+  if (local) {
+    if (String(local.code) !== String(code || '').trim()) return { ok: false, error: '验证码不正确' };
+    ensureOtpLocal();
+    delete db.otpLocal[String(email || '').toLowerCase()];
+    saveDB();
+    return { ok: true };
+  }
+  try {
+    const r = await fetch(OTP_URL + '/verify_code', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, code })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) return { ok: false, error: d.msg || '验证码不正确' };
+    return { ok: true };
+  } catch (e) {
+    console.error('[OTP] 校验失败：', e.message);
+    return { ok: false, error: '验证码不正确或已失效，请重新获取' };
+  }
+}
+
 /* 注册验证码 */
 app.post('/api/send-code', rateLimit, async (req, res) => {
   const email = String((req.body || {}).email || '').trim();
@@ -715,20 +873,10 @@ app.post('/api/send-code', rateLimit, async (req, res) => {
   }
   const cdLeft = otpCooldownLeft(email);
   if (cdLeft > 0) return res.status(429).json({ error: `验证码发送太频繁，请 ${cdLeft} 秒后再试`, wait: cdLeft });
-  try {
-    const r = await fetch(OTP_URL + '/send_code', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email })
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码发送失败' });
-    otpMarkSent(email);
-    res.json({ ok: true, wait: Math.round(OTP_COOLDOWN_MS / 1000) });
-  } catch (e) {
-    console.error('[OTP] 发送失败：', e.message);
-    res.status(502).json({ error: '验证码服务暂时不可用' });
-  }
+  const sent = await otpSend(email, '游戏注册验证码');
+  if (!sent.ok) return res.status(502).json({ error: sent.error || '验证码发送失败' });
+  otpMarkSent(email);
+  res.json({ ok: true, wait: sent.wait || Math.round(OTP_COOLDOWN_MS / 1000) });
 });
 
 /* 注册 */
@@ -752,17 +900,10 @@ app.post('/api/register', async (req, res) => {
   if (!nickname) return res.status(400).json({ error: '请填写显示名称' });
   if (nickname.length > 16) return res.status(400).json({ error: '显示名称最多 16 个字符' });
 
-  try {
-    const vr = await fetch(OTP_URL + '/verify_code', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, code })
-    });
-    const vd = await vr.json().catch(() => ({}));
-    if (!vr.ok || !vd.ok) return res.status(400).json({ error: vd.msg || '验证码不正确' });
-  } catch (e) {
-    console.error('[OTP] 校验失败：', e.message);
-    return res.status(502).json({ error: '验证码服务暂时不可用' });
+  const vr = await otpVerify(email, code);
+  if (!vr.ok) {
+    const st = (vr.error === '验证码服务暂时不可用') ? 502 : 400;
+    return res.status(st).json({ error: vr.error || '验证码不正确' });
   }
 
   if (password.length < 6 || password.length > 20) return res.status(400).json({ error: '密码长度需为 6-20 位' });
@@ -786,7 +927,7 @@ app.post('/api/register', async (req, res) => {
 });
 
 /* 登录（管理员强制邮箱验证码） */
-app.post('/api/login', rateLimit, (req, res) => {
+app.post('/api/login', rateLimit, async (req, res) => {
   const b = req.body || {};
   const account = String(b.account || '').trim().toLowerCase();
   const password = String(b.password || '');
@@ -814,20 +955,33 @@ app.post('/api/login', rateLimit, (req, res) => {
   if (user.isAdmin) {
     const key = user.email.toLowerCase();
     if (!code) {
-      const c = String(crypto.randomInt(100000, 1000000));
-      db.adminCodes[key] = { code: c, expire: Date.now() + 5 * 60 * 1000 };
+      // 第四十七轮：原来这里只生成 code 并 console.log，从没写过邮件 —— 所以管理员永远收不到。
+      // 现在真发信（Brevo）；发送失败要如实告诉用户，而不是返回 needCode 让人空等。
+      const sent = await otpSend(user.email, '管理员登录验证码');
+      if (!sent.ok) return res.status(502).json({ error: sent.error || '验证码发送失败' });
+      delete db.adminCodes[key];   // 旧流程留下的旧码作废，统一走 otpSend 落库的新码
       saveDB();
-      console.log(`[管理员登录验证码] ${user.email} => ${c}`);
       return res.json({
         needCode: true,
         email: maskEmail(user.email),
+        wait: Math.round(OTP_COOLDOWN_MS / 1000),
       });
     }
-    const rec = db.adminCodes[key];
-    if (!rec || rec.expire < Date.now()) return res.status(400).json({ error: '验证码已过期，请重新发送' });
-    if (rec.code !== code) return res.status(400).json({ error: '验证码不正确' });
-    delete db.adminCodes[key];
-    saveDB();
+    // 校验：管理员码走统一校验（本地码库 → 兼容旧 db.adminCodes）
+    const legacy = db.adminCodes[key];
+    if (legacy && legacy.code && legacy.expire >= Date.now()) {
+      if (legacy.code !== code) return res.status(400).json({ error: '验证码不正确' });
+      delete db.adminCodes[key];
+      saveDB();
+    } else {
+      const vr = await otpVerify(user.email, code);
+      if (!vr.ok) {
+        const st = (vr.error === '验证码服务暂时不可用') ? 502 : 400;
+        return res.status(st).json({ error: vr.error });
+      }
+      delete db.adminCodes[key];
+      saveDB();
+    }
   }
 
   // 第三十四轮：记录一份登录密码用于个人信息页快捷复制（旧账号在下次密码登录/重置时补齐）。
@@ -844,18 +998,10 @@ app.post('/api/login/code/send', rateLimit, async (req, res) => {
   if (user.banned) return res.status(403).json({ error: '此账号已被封禁', banned: true, code: 'banned', banReason: user.banReason || '' });
   const cdLeft = otpCooldownLeft(email);
   if (cdLeft > 0) return res.status(429).json({ error: `验证码发送太频繁，请 ${cdLeft} 秒后再试`, wait: cdLeft });
-  try {
-    const r = await fetch(OTP_URL + '/send_code', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email })
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码发送失败' });
-    otpMarkSent(email);
-    res.json({ ok: true, dev: !!data.dev, wait: Math.round(OTP_COOLDOWN_MS / 1000) });
-  } catch (e) {
-    res.status(502).json({ error: '验证码服务暂时不可用' });
-  }
+  const sent = await otpSend(email, '登录验证码');
+  if (!sent.ok) return res.status(502).json({ error: sent.error || '验证码发送失败' });
+  otpMarkSent(email);
+  res.json({ ok: true, dev: !!sent.dev, wait: sent.wait || Math.round(OTP_COOLDOWN_MS / 1000) });
 });
 
 /* 验证码登录：校验并签发 token */
@@ -866,15 +1012,10 @@ app.post('/api/login/code', rateLimit, async (req, res) => {
   const user = db.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
   if (!user) return res.status(404).json({ error: '该邮箱未注册' });
   if (user.banned) return res.status(403).json({ error: '此账号已被封禁', banned: true, code: 'banned', banReason: user.banReason || '' });
-  try {
-    const r = await fetch(OTP_URL + '/verify_code', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, code })
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码不正确' });
-  } catch (e) {
-    return res.status(502).json({ error: '验证码服务暂时不可用' });
+  const vr = await otpVerify(email, code);
+  if (!vr.ok) {
+    const st = (vr.error === '验证码服务暂时不可用') ? 502 : 400;
+    return res.status(st).json({ error: vr.error || '验证码不正确' });
   }
   const token = createSession(user.id);
   res.json({ token, user: meView(user) });
@@ -887,18 +1028,10 @@ app.post('/api/forgot/send', rateLimit, async (req, res) => {
   if (!user) return res.status(404).json({ error: '该邮箱未注册' });
   const cdLeft = otpCooldownLeft(email);
   if (cdLeft > 0) return res.status(429).json({ error: `验证码发送太频繁，请 ${cdLeft} 秒后再试`, wait: cdLeft });
-  try {
-    const r = await fetch(OTP_URL + '/send_code', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email })
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码发送失败' });
-    otpMarkSent(email);
-    res.json({ ok: true, wait: Math.round(OTP_COOLDOWN_MS / 1000) });
-  } catch (e) {
-    res.status(502).json({ error: '验证码服务暂时不可用' });
-  }
+  const sent = await otpSend(email, '重置密码验证码');
+  if (!sent.ok) return res.status(502).json({ error: sent.error || '验证码发送失败' });
+  otpMarkSent(email);
+  res.json({ ok: true, wait: sent.wait || Math.round(OTP_COOLDOWN_MS / 1000) });
 });
 
 /* 忘记密码：用验证码重置 */
@@ -910,15 +1043,10 @@ app.post('/api/forgot/reset', rateLimit, async (req, res) => {
   const user = db.users.find(u => (u.email || '').toLowerCase() === email.toLowerCase());
   if (!user) return res.status(404).json({ error: '该邮箱未注册' });
   if (password.length < 6 || password.length > 20) return res.status(400).json({ error: '密码长度需为 6-20 位' });
-  try {
-    const r = await fetch(OTP_URL + '/verify_code', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, code })
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok || !data.ok) return res.status(400).json({ error: data.msg || '验证码不正确' });
-  } catch (e) {
-    return res.status(502).json({ error: '验证码服务暂时不可用' });
+  const vr = await otpVerify(email, code);
+  if (!vr.ok) {
+    const st = (vr.error === '验证码服务暂时不可用') ? 502 : 400;
+    return res.status(st).json({ error: vr.error || '验证码不正确' });
   }
   const { salt, hash } = hashPassword(password);
   user.salt = salt; user.hash = hash;
@@ -1441,6 +1569,55 @@ app.get('/api/settings', auth, (req, res) => {
 });
 
 /* 作者调整聊天设置（发言冷却 / 单条消息最多字数） */
+/* 第四十七轮：验证码邮件服务配置（仅作者可读写）。
+ * 保存后立刻生效（不用改环境变量或重新部署）；返回时只回「有没有 Key」，不回 Key 明文。 */
+app.get('/api/author/mail', auth, (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以查看邮件配置' });
+  const c = mailCfg();
+  res.json({
+    ok: true,
+    configured: mailConfigured(),
+    fromMail: c.fromMail,
+    fromName: c.fromName,
+    hasKey: !!c.brevoKey,
+    keyFromEnv: !!(db.settings && db.settings.mail && db.settings.mail.brevoKey) ? false : !!process.env.BREVO_API_KEY
+  });
+});
+app.post('/api/author/mail', auth, async (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以修改邮件配置' });
+  const b = req.body || {};
+  if (!db.settings || typeof db.settings !== 'object') db.settings = {};
+  if (!db.settings.mail || typeof db.settings.mail !== 'object') db.settings.mail = {};
+  const m = db.settings.mail;
+  if (b.brevoKey !== undefined) {
+    const k = String(b.brevoKey || '').trim();
+    if (k && !/^xkeysib-[A-Za-z0-9._-]{16,}$/.test(k)) return res.status(400).json({ error: 'Brevo API Key 格式不对（应以 xkeysib- 开头）' });
+    m.brevoKey = k;                       // 空字符串 = 清空
+  }
+  if (b.fromMail !== undefined) {
+    const f = String(b.fromMail || '').trim();
+    if (f && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f)) return res.status(400).json({ error: '发件邮箱格式不对' });
+    m.fromMail = f;
+  }
+  if (b.fromName !== undefined) m.fromName = String(b.fromName || '').trim().slice(0, 32);
+  saveDB();
+  const c = mailCfg();
+  res.json({ ok: true, configured: mailConfigured(), fromMail: c.fromMail, fromName: c.fromName, hasKey: !!c.brevoKey });
+});
+/* 发一封测试邮件（作者）：确认 Key / 发件邮箱真的能发出去。 */
+app.post('/api/author/mail/test', auth, async (req, res) => {
+  if (!isAuthorUser(req.user)) return res.status(403).json({ error: '只有作者可以测试发信' });
+  const to = String((req.body || {}).to || req.user.email || '').trim();
+  if (!to) return res.status(400).json({ error: '请填写收件邮箱' });
+  if (!mailConfigured()) return res.status(400).json({ error: '还没配置 Brevo API Key 或发件邮箱' });
+  try {
+    await sendMailBrevo(to, '123456', '测试邮件 · 验证码发送');
+    res.json({ ok: true, msg: '测试邮件已发出，请查收 ' + to });
+  } catch (e) {
+    res.status(400).json({ error: '发送失败：' + String(e.message || e).slice(0, 200) });
+  }
+});
+
 app.post('/api/author/settings', auth, (req, res) => {
   if (String(req.user.email || '').toLowerCase() !== ADMIN_EMAIL) {
     return res.status(403).json({ error: '只有作者可以调整聊天设置' });
@@ -1958,14 +2135,29 @@ app.get('/api/chat/notifications', auth, (req, res) => {
 
 /* 作者：查看近期验证码（调试用） */
 app.get('/api/author/codes', auth, adminOnly, async (req, res) => {
-  if (!CODES_VIEW_KEY) return res.json({ list: [], hint: '未配置 CODES_VIEW_KEY' });
-  try {
-    const r = await fetch(OTP_URL + '/codes', { headers: { 'X-Codes-Key': CODES_VIEW_KEY } });
-    const d = await r.json().catch(() => ({}));
-    res.json({ list: Array.isArray(d.list) ? d.list : [], hint: r.ok ? '' : (d.msg || '服务不可用') });
-  } catch (e) {
-    res.json({ list: [], hint: '验证码服务不可用' });
+  // 第四十七轮：现在验证码主要存在 Node 本地码库（db.otpLocal，Brevo 发的那批），这里先收本地，
+  // 再兼容旧 OTP 服务返回的列表（同邮箱以本地为准）。
+  const items = [];
+  const now = Date.now();
+  const local = ensureOtpLocal();
+  Object.keys(local).forEach(k => {
+    const rec = local[k];
+    if (rec && Number(rec.expire || 0) > now) {
+      items.push({ email: k, code: rec.code, left: Math.ceil((Number(rec.expire) - now) / 1000) });
+    }
+  });
+  let hint = '';
+  if (CODES_VIEW_KEY) {
+    try {
+      const r = await fetch(OTP_URL + '/codes', { headers: { 'X-Codes-Key': CODES_VIEW_KEY } });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && Array.isArray(d.list)) {
+        d.list.forEach(c => { if (!items.some(x => x.email === c.email)) items.push(c); });
+      }
+    } catch (e) {}
   }
+  items.sort((a, b) => a.left - b.left);
+  res.json({ list: items, hint });
 });
 
 /* ================= 游戏服务器 ================= */
@@ -3070,6 +3262,10 @@ app.post('/api/game/rooms/:code/join', auth, (req, res) => {
   if (r.hostId !== req.user.id) {
     const players = Array.isArray(r.players) ? r.players : (r.players = []);
     const me = players.find(p => String(p.id) === req.user.id);
+    // 第四十四轮：房间满员 —— 新玩家（不在 players 里）且已坐满 maxPlayers 时拒绝。
+    if (!me && players.length >= Math.max(2, Math.min(6, Number(r.maxPlayers) || 4))) {
+      return res.status(409).json({ error: '房间人已满员', code: 'room_full' });
+    }
     if (me) { me.joinedAt = Date.now(); me.name = req.user.nickname || me.name; }
     else players.push({ id: req.user.id, name: req.user.nickname || '玩家', team: '', isHost: false, joinedAt: Date.now() });
     req.user.pendingJoin = {

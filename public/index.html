@@ -608,7 +608,7 @@
             <input id="regCode" type="text" maxlength="6" inputmode="numeric" placeholder="6 位数字">
             <button type="button" class="btn-code" id="regSendCode">获取验证码</button>
           </div>
-          <div class="hint hidden" id="regCodeHint">已发送验证码，请联系管理员</div>
+          <div class="hint hidden" id="regCodeHint">验证码已发送到邮箱，5 分钟内有效</div>
         </div>
 
         <label class="fld">
@@ -1172,6 +1172,26 @@
           </div>
         </div>` : ''}
 
+        ${state.me.email === '3546710072@qq.com' ? `
+        <div class="glass panel" style="padding:16px">
+          <div class="panel-title">验证码邮件（作者专属）</div>
+          <div class="hint" style="margin-top:6px">注册 / 登录 / 找回密码的邮箱验证码靠这里发。填 Brevo 事务邮件的 API Key 与已认证的发件邮箱，保存后立即生效。</div>
+          <div class="row-input" style="margin-top:10px">
+            <input id="mailKey" type="password" placeholder="Brevo API Key（xkeysib-…）" autocomplete="off">
+          </div>
+          <div class="row-input" style="margin-top:8px">
+            <input id="mailFrom" placeholder="发件邮箱，例如 3546710072@qq.com">
+          </div>
+          <div class="row-input" style="margin-top:8px">
+            <input id="mailName" placeholder="发件人名称（默认 简 · 游戏账号中心）" maxlength="32">
+          </div>
+          <div class="hint" id="mailNow" style="margin-top:8px">状态读取中…</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <button class="btn sm" id="mailSave">保存</button>
+            <button class="mini" id="mailTest">发测试邮件</button>
+          </div>
+        </div>` : ''}
+
         <div class="glass panel" style="padding:16px">
           <div class="switch-row">
             <div><div class="row-title">点击音效</div><div class="row-desc">按钮点击时的轻微提示音</div></div>
@@ -1231,6 +1251,42 @@
           state.chatCooldown = d.chatCooldown;
           toast('冷却已设为 ' + d.chatCooldown + ' 秒', 'ok');
         } catch (e) { toast(e.message, 'bad'); }
+      });
+    }
+
+    const mailSaveBtn = $('mailSave');
+    if (mailSaveBtn) {
+      const paintMail = (d) => {
+        const el = $('mailNow');
+        if (!el) return;
+        el.textContent = d.configured
+          ? '已配置：发件邮箱 ' + (d.fromMail || '（空）') + ' · Key 已保存'
+          : '未配置：现在发不了验证码邮件' + (d.hasKey ? '（已有 Key，但缺少发件邮箱）' : '');
+      };
+      api('/api/author/mail').then(d => {
+        paintMail(d);
+        if ($('mailFrom')) $('mailFrom').value = d.fromMail || '';
+        if ($('mailName')) $('mailName').value = d.fromName || '';
+      }).catch(() => {
+        const el = $('mailNow');
+        if (el) el.textContent = '状态读取失败';
+      });
+      mailSaveBtn.addEventListener('click', async () => {
+        try {
+          const body = { fromMail: $('mailFrom').value.trim(), fromName: $('mailName').value.trim() };
+          const key = $('mailKey').value.trim();
+          if (key) body.brevoKey = key;
+          const d = await api('/api/author/mail', { method: 'POST', body });
+          paintMail(d);
+          $('mailKey').value = '';
+          toast(d.configured ? '邮件服务已保存，验证码可以发送了' : '已保存，但还未配置完整', d.configured ? 'ok' : 'bad');
+        } catch (e) { toast(e.message || '保存失败', 'bad'); }
+      });
+      $('mailTest').addEventListener('click', async () => {
+        try {
+          const d = await api('/api/author/mail/test', { method: 'POST', body: {} });
+          toast(d.msg || '测试邮件已发送', 'ok');
+        } catch (e) { toast(e.message || '测试失败', 'bad'); }
       });
     }
 
@@ -1410,7 +1466,7 @@
       otpCdStart(REG_CD_KEY, regSendBtn, otpCdSave(REG_CD_KEY, data.wait));
       const regHint = $('regCodeHint');
       if (regHint) regHint.classList.remove('hidden');
-      toast('已发送验证码，请联系管理员', 'ok');
+      toast('验证码已发送，请查收邮箱', 'ok');
     } catch (err) {
       if (err && err.wait) otpCdStart(REG_CD_KEY, regSendBtn, otpCdSave(REG_CD_KEY, err.wait));
       toast(err.message, 'bad');
@@ -1501,7 +1557,7 @@
     if (cd > Date.now()) return toast('验证码发送太频繁，请 ' + Math.ceil((cd - Date.now()) / 1000) + ' 秒后再试', 'bad');
     try {
       const data = await api('/api/forgot/send', { method: 'POST', body: { email } });
-      toast('验证码已发送，请查看邮箱/日志', 'ok');
+      toast('验证码已发送，请查收邮箱', 'ok');
       otpCdStart(FORGOT_CD_KEY, btn, otpCdSave(FORGOT_CD_KEY, data.wait));
     } catch (e) {
       if (e && e.wait) otpCdStart(FORGOT_CD_KEY, btn, otpCdSave(FORGOT_CD_KEY, e.wait));
@@ -2494,7 +2550,7 @@
             <div style="color:var(--txt);font-weight:600">${esc(r.name)} ${d.activeId === r.id ? '<span class="tag">当前应用</span>' : ''}</div>
             <div style="font-size:11px;color:var(--muted)">${fmtTime(r.savedAt)} 保存</div>
           </div>
-          <button class="mini" data-setact="active" data-setid="${esc(r.id)}" ${d.activeId === r.id ? 'disabled' : ''}>应用到游戏</button>
+          <button class="mini" data-setact="active" data-setid="${esc(r.id)}">应用到游戏</button>
           <button class="mini" data-setact="rename" data-setid="${esc(r.id)}">重命名</button>
           <button class="mini red" data-setact="delete" data-setid="${esc(r.id)}">删除</button>
         </div>`).join('');
@@ -2540,7 +2596,7 @@
             <div style="color:var(--txt);font-weight:600">${esc(r.name)} ${d.activeId === r.id ? '<span class="tag">当前应用</span>' : ''}</div>
             <div style="font-size:11px;color:var(--muted)">${fmtTime(r.savedAt)} 保存</div>
           </div>
-          <button class="mini" data-keyact="active" data-keyid="${esc(r.id)}" ${d.activeId === r.id ? 'disabled' : ''}>应用到游戏</button>
+          <button class="mini" data-keyact="active" data-keyid="${esc(r.id)}">应用到游戏</button>
           <button class="mini" data-keyact="rename" data-keyid="${esc(r.id)}">重命名</button>
           <button class="mini red" data-keyact="delete" data-keyid="${esc(r.id)}">删除</button>
         </div>`).join('');
@@ -2549,7 +2605,7 @@
         try {
           if (act === 'active') {
             await api('/api/game/keylayout/' + encodeURIComponent(id) + '/active', { method: 'POST' });
-            toast('已设为当前键位，游戏端下次登录会自动应用', 'ok');
+            toast('已设为当前键位，游戏端下次登录会自动应用（重新应用也会覆盖游戏端本地键位）', 'ok');
           } else if (act === 'rename') {
             const name = prompt('新的键位名称（1-24 字）', '');
             if (name === null) return;
