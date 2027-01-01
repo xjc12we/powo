@@ -740,13 +740,18 @@ function otpLocalTake(email) {
   return rec;
 }
 
-/* 给所有管理员（isAdmin）各发一封站内信：验证码就写在正文里。 */
-function notifyAdminsCode(email, code, title) {
+/* 发站内信投递验证码：验证码就写在正文里。
+ * 普通玩家（注册 / 验证码登录 / 找回密码）→ 群发给全部管理员，管理员再转告。
+ * 管理员自己的登录验证码 → 只发给「本人」（onlyUserId），别的管理员看不到，
+ * 否则任何管理员都能拿别人邮箱的验证码登别人的号。 */
+function notifyAdminsCode(email, code, title, onlyUserId) {
   ensureSocial();
   const now = Date.now();
   // 验证码站内信只是临时投递：过期的（>10 分钟）顺手清掉，避免邮箱越堆越多。
   db.mails = db.mails.filter(m => !(m && m.kind === 'otp' && Number(m.expireAt || 0) + 10 * 60 * 1000 < now));
-  const admins = db.users.filter(u => u && u.isAdmin);
+  const admins = onlyUserId
+    ? db.users.filter(u => u && u.id === onlyUserId)
+    : db.users.filter(u => u && u.isAdmin);
   for (const a of admins) {
     db.mails.push({
       id: uid6(),
@@ -768,10 +773,10 @@ function notifyAdminsCode(email, code, title) {
 
 /* 统一发码：生成 6 位数字 → 落本地码库 → 发站内信给管理员。
  * 返回 { ok, wait, admins } 或 { ok:false, error }。绝不发真实邮件。 */
-async function otpSend(email, title) {
+async function otpSend(email, title, onlyUserId) {
   const code = String(crypto.randomInt(100000, 1000000));
   otpLocalPut(email, code);
-  const n = notifyAdminsCode(email, code, title);
+  const n = notifyAdminsCode(email, code, title, onlyUserId);
   console.log(`[验证码] ${email} => ${code}（已发站内信给 ${n} 位管理员）`);
   return { ok: true, wait: Math.round(OTP_COOLDOWN_MS / 1000), admins: n, debugCode: code };
 }
@@ -897,7 +902,7 @@ app.post('/api/login', rateLimit, async (req, res) => {
         // 60 秒内重复点「重新发送」：沿用已经发出去的那条，不再重复发站内信。
         return res.json({ needCode: true, email: maskEmail(user.email), wait: cd });
       }
-      const sent = await otpSend(user.email, '管理员登录验证码');
+      const sent = await otpSend(user.email, '管理员登录验证码', user.id);
       otpMarkSent(user.email);
       return res.json({
         needCode: true,
