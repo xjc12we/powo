@@ -1290,7 +1290,7 @@
         loginCodeField.classList.remove('hidden');
         pendingLogin = { account, password };
         $('loginCodeHint').textContent =
-          '验证码已发送至 ' + data.email + '，5 分钟内有效';
+          '验证码已发到你的站内邮箱（右上角 📮 邮件），5 分钟内有效';
         $('loginCode').focus();
         toast('管理员登录需邮箱验证码', 'ok');
         return;
@@ -1348,7 +1348,7 @@
       const data = await api('/api/login', { method: 'POST', body: pendingLogin });
       if (data.needCode) {
         $('loginCodeHint').textContent =
-          '验证码已重新发送至 ' + data.email;
+          '验证码已重新发到你的站内邮箱（右上角 📮 邮件）';
         toast('验证码已重新发送', 'ok');
         startLoginResendCountdown();
       }
