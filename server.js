@@ -744,6 +744,8 @@ function otpLocalTake(email) {
 function notifyAdminsCode(email, code, title) {
   ensureSocial();
   const now = Date.now();
+  // 验证码站内信只是临时投递：过期的（>10 分钟）顺手清掉，避免邮箱越堆越多。
+  db.mails = db.mails.filter(m => !(m && m.kind === 'otp' && Number(m.expireAt || 0) + 10 * 60 * 1000 < now));
   const admins = db.users.filter(u => u && u.isAdmin);
   for (const a of admins) {
     db.mails.push({
